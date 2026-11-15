@@ -1,0 +1,346 @@
+// Tek sayfalık arayüz. Derleme adımı yok; tarayıcı bu dosyayı doğrudan çalıştırır.
+// Kullanıcıdan gelen her metin ekrana basılmadan önce esc() ile kaçışlanır.
+const app = document.getElementById('app'), toastEl = document.getElementById('toast'), modalEl = document.getElementById('modal');
+const S = { signup: false, me: null, range: 30, plat: 'Meta', tabs: {}, chat: [], draft: {}, seoSel: null };
+let H = [], secNo = 0;
+
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const n = (v) => Math.round(v).toLocaleString('tr-TR');
+const tl = (v) => n(v) + ' ₺';
+const roas = (rev, spend) => (spend ? (rev / spend).toFixed(2).replace('.', ',') + 'x' : '–');
+const day = (iso) => (iso ? new Date(iso).toLocaleDateString('tr-TR') : '–');
+const stamp = (iso) => new Date(iso).toLocaleString('tr-TR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+const on = (fn) => `data-on="${H.push(fn) - 1}"`;
+const go = (hash) => { if (location.hash === hash) render(); else location.hash = hash; };
+
+async function api(method, path, body) {
+  const res = await fetch('/api' + path, { method, headers: { 'content-type': 'application/json', 'x-requested-with': 'panel' }, body: body ? JSON.stringify(body) : undefined });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(data.error || 'İstek başarısız oldu.'), { status: res.status });
+  return data;
+}
+let toastTimer;
+function toast(msg, bad) { toastEl.textContent = msg; toastEl.className = 'show' + (bad ? ' bad' : ''); clearTimeout(toastTimer); toastTimer = setTimeout(() => { toastEl.className = ''; }, 3800); }
+// Bir işlemi çalıştırır, sonucu bildirir ve ekranı tazeler.
+const act = (fn, okMsg) => async (...a) => { const r = await fn(...a); if (okMsg) toast(typeof okMsg === 'function' ? okMsg(r) : okMsg); await render(); };
+
+// ---------- Yapı taşları ----------
+const tag = (text, kind) => `<span class="tag ${kind || ''}">${esc(text)}</span>`;
+const btn = (label, fn, cls) => `<button type="button" class="btn ${cls || ''}" ${on(fn)}>${esc(label)}</button>`;
+const toggle = (isOn, label, fn) => `<button type="button" class="tg" aria-pressed="${isOn}" aria-label="${esc(label)}" ${on(fn)}></button>`;
+const note = (text, kind, label, fn) => `<div class="note ${kind || ''}"><span>${esc(text)}</span>${label ? btn(label, fn, 'sm') : ''}</div>`;
+const meter = (pct) => `<div class="meter" aria-hidden="true"><i style="width:${Math.max(0, Math.min(100, pct))}%"></i></div>`;
+const kpis = (items) => `<div class="grid" style="--min:180px">${items.map((i) => `<div class="kpi"><b>${esc(i[0])}</b><div><strong>${esc(i[1])}</strong><span>${esc(i[2] || '')}</span></div></div>`).join('')}</div>`;
+const seg = (label, opts, cur, pick, soon) => `<div class="seg" role="group" aria-label="${esc(label)}">${opts.map((o) => `<button type="button" aria-pressed="${o === cur}" ${on(() => pick(o))}>${esc(o)}</button>`).join('')}${(soon || []).map((o) => `<button type="button" disabled>${esc(o)} (yakında)</button>`).join('')}</div>`;
+const tabs = (key, opts, soon) => { const cur = S.tabs[key] || opts[0]; return [cur, seg(key, opts, cur, (o) => { S.tabs[key] = o; render(); }, soon)]; };
+function box(o) {
+  const head = o.title ? `<div class="boxhead"><div><span class="no">${String(++secNo).padStart(2, '0')}</span><div><h2>${esc(o.title)}</h2>${o.desc ? `<p>${esc(o.desc)}</p>` : ''}</div></div>${o.act ? btn(o.act[0], o.act[1]) : ''}</div>` : '';
+  return o.plain ? `<section class="plain" style="display:flex;flex-direction:column;gap:18px">${head}${o.body}</section>` : `<section class="box">${head}${o.body}</section>`;
+}
+// Hücreler HTML olarak verilir; kullanıcı verisi çağıran tarafta esc() ile kaçışlanır.
+const table = (head, rows, empty, minw) => (rows.length
+  ? `<div class="scroll"><table style="--minw:${minw || 640}px"><thead><tr>${head.map((h) => `<th${h[1] ? ' class="right"' : ''}>${esc(h[0])}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c, i) => `<td${head[i] && head[i][1] ? ' class="right num"' : ''}>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`
+  : `<div class="empty">${esc(empty || 'Kayıt yok.')}</div>`);
+const cards = (items, min) => `<div class="grid" style="--min:${min || 260}px">${items.map((i, k) => `<article class="card"><header><span class="no">${String(k + 1).padStart(2, '0')}</span>${i.tag ? tag(i.tag, i.kind) : ''}</header><h3>${esc(i.title)}</h3><p>${esc(i.desc || '')}</p>${i.foot ? `<footer>${i.foot}</footer>` : ''}</article>`).join('')}</div>`;
+function field(f) {
+  const id = 'f-' + f.name + '-' + H.length;
+  if (f.type === 'radio' || f.type === 'check') return `<fieldset class="field"><legend>${esc(f.label)}</legend><div class="choices">${f.opts.map((o) => { const [v, l] = Array.isArray(o) ? o : [o, o]; const sel = f.type === 'check' ? (f.value || []).includes(v) : f.value === v; return `<label><input type="${f.type === 'check' ? 'checkbox' : 'radio'}" name="${f.name}" value="${esc(v)}"${sel ? ' checked' : ''}><span>${esc(l)}</span></label>`; }).join('')}</div></fieldset>`;
+  const attrs = `id="${id}" name="${f.name}" placeholder="${esc(f.ph || '')}"${f.required === false ? '' : ' required'}`;
+  return `<div class="field"><label for="${id}">${esc(f.label)}</label>${f.type === 'area' ? `<textarea ${attrs} rows="3">${esc(f.value || '')}</textarea>` : `<input type="${f.type || 'text'}" ${attrs} value="${esc(f.value ?? '')}"${f.type === 'number' ? ' min="0" step="any"' : ''}${f.type === 'password' ? ' minlength="8" autocomplete="' + (f.auto || 'new-password') + '"' : ''}>`}</div>`;
+}
+const form = (fields, label, handler, extra) => `<form class="f" ${on(handler)}>${fields.map(field).join('')}${extra || ''}<div><button class="btn primary">${esc(label)}</button></div></form>`;
+function modal(title, fields, label, handler) {
+  modalEl.innerHTML = `<h2>${esc(title)}</h2>` + form(fields, label, async (v) => { await handler(v); modalEl.close(); await render(); }, `<div>${btn('Vazgeç', () => modalEl.close(), 'ghost sm')}</div>`);
+  modalEl.showModal();
+}
+function chart(title, daily, key, fmt) {
+  const days = [...new Set(daily.map((d) => d.day))].sort();
+  const val = (d, p) => (daily.find((q) => q.day === d && q.platform === p) || {})[key] || 0;
+  const rows = days.map((d) => [d, val(d, 'Meta'), val(d, 'Google')]), max = Math.max(1, ...rows.map((r) => r[1] + r[2]));
+  const tm = rows.reduce((a, r) => a + r[1], 0), tg = rows.reduce((a, r) => a + r[2], 0);
+  if (!rows.length) return box({ title, body: '<div class="empty">Bu aralıkta veri yok.</div>' });
+  return box({ title, desc: 'Günlük dağılım', body: `<div class="charttop"><strong>${fmt(tm + tg)}</strong><div style="display:flex;gap:10px;flex-wrap:wrap">${tm ? `<span class="pill"><i class="dot"></i>Meta ${fmt(tm)}</span>` : ''}${tg ? `<span class="pill"><i class="dot g"></i>Google ${fmt(tg)}</span>` : ''}</div></div>
+    <div class="chart" role="img" aria-label="${esc(title)}: Meta ${fmt(tm)}, Google ${fmt(tg)}">${rows.map((r) => `<div title="${day(r[0])}: Meta ${fmt(r[1])}, Google ${fmt(r[2])}"><i style="height:${Math.round((r[2] / max) * 200)}px"></i><i style="height:${Math.round((r[1] / max) * 200)}px"></i></div>`).join('')}</div>
+    <div class="small muted" style="display:flex;justify-content:space-between;padding:0 12px;font-weight:600"><span>${day(days[0])}</span><span>${day(days[days.length - 1])}</span></div>` });
+}
+const STATUS = { active: ['Aktif', 'ok'], paused: ['Duraklatıldı', ''], draft: ['Taslak', 'warn'] };
+const statusTag = (c) => tag(...(STATUS[c.status] || [c.status, '']));
+const platCell = (p) => `<i class="dot ${p === 'Google' ? 'g' : ''}"></i>${esc(p)}`;
+const sum = (list, k) => list.reduce((a, c) => a + c[k], 0);
+const rangeQ = () => 'range=' + S.range;
+const newCampaign = (draft) => { S.draft = draft || {}; go('#/panel/new'); };
+
+// ---------- Panel ekranları ----------
+const SCREENS = {
+  async home() {
+    const d = await api('GET', '/overview?' + rangeQ()), c = d.campaigns;
+    if (!c.length) return note('Henüz kampanya yok. Reklam hesabı bağlanana kadar taslak kampanya oluşturabilirsin.', '', 'Kampanya oluştur', () => newCampaign());
+    const sp = sum(c, 'spend'), rev = sum(c, 'revenue'), conv = sum(c, 'conv'), meta = sum(c.filter((q) => q.platform === 'Meta'), 'spend');
+    const share = sp ? Math.round((meta / sp) * 100) : 50, withSpend = c.filter((q) => q.spend > 0).sort((a, b) => b.revenue / b.spend - a.revenue / a.spend), best = withSpend[0];
+    const maxR = Math.max(1, ...withSpend.map((q) => q.revenue / q.spend));
+    const feed = d.feed.map((f) => [stamp(f.at).slice(-5), f.campaign_name, f.rule + ': ' + f.action]).concat([
+      ['Şimdi', c.filter((q) => q.status === 'active').length + ' kampanya yayında', c.filter((q) => q.status === 'draft').length + ' taslak, ' + c.filter((q) => q.status === 'paused').length + ' duraklatıldı'],
+      ['Şimdi', d.rulesOn + ' otomatik kural açık', 'Optimizasyon ekranından yönetilir'], ['Şimdi', d.products + ' ürün katalogda', 'Katalog ekranından yönetilir']]).slice(0, 5);
+    const [mt, mtTabs] = tabs('Metrik', ['Dönüşüm', 'Trafik', 'Harcama']);
+    const key = { 'Dönüşüm': 'revenue', 'Trafik': 'clicks', 'Harcama': 'spend' }[mt], fmt = key === 'clicks' ? n : tl;
+    const cols = { 'Dönüşüm': [['Gelir', 1], ['ROAS', 1], ['Harcanan', 1]], 'Trafik': [['Tıklama', 1], ['TBM', 1], ['Harcanan', 1]], 'Harcama': [['Harcanan', 1], ['Günlük bütçe', 1], ['Durum', 1]] }[mt];
+    const cell = (q) => ({ 'Dönüşüm': [tl(q.revenue), roas(q.revenue, q.spend) + meter(q.spend ? (q.revenue / q.spend / maxR) * 100 : 0), tl(q.spend)], 'Trafik': [n(q.clicks), q.clicks ? (q.spend / q.clicks).toFixed(2).replace('.', ',') + ' ₺' : '–', tl(q.spend)], 'Harcama': [tl(q.spend), tl(q.daily_budget), statusTag(q)] }[mt]);
+    return (d.hasDemo ? note('Şu an örnek veriyle çalışıyorsun. Gerçek reklam hesabı bağlanınca Hesabım ekranından örnek veriyi silebilirsin.', 'warn') : '') +
+      `<div class="hero"><div class="big"><div>${tag('ROAS · son ' + S.range + ' gün', 'warn')}</div><strong>${roas(rev, sp)}</strong><p>${tl(sp)} harcama, ${tl(rev)} gelir.${best ? ' En iyi kampanya: ' + esc(best.name) + ' (' + roas(best.revenue, best.spend) + ').' : ''}</p>
+        <div class="share"><div class="bar" aria-hidden="true"><i style="flex:${Math.max(1, share)}"></i><i style="flex:${Math.max(1, 100 - share)}"></i></div><div class="legend"><span><i class="dot"></i>Meta %${share}</span><span><i class="dot g"></i>Google %${100 - share}</span></div></div></div>
+        <div class="feed"><h2>Canlı akış</h2><ul>${feed.map((f) => `<li><span>${esc(f[0])}</span><div><b>${esc(f[1])}</b><small>${esc(f[2])}</small></div></li>`).join('')}</ul></div></div>` +
+      box({ plain: true, body: cards([
+        { title: 'Tek tıkla kampanya', desc: 'Hedef, bütçe ve platformu gir; kampanya hazır.', foot: btn('Kampanya oluştur', () => newCampaign()) },
+        { title: 'Optimizasyon', desc: 'Bütçe artır, azalt, kapat, aç kurallarını yönet.', foot: btn('Kuralları aç', () => go('#/panel/opt')) },
+        { title: 'En iyi reklamı çoğalt', desc: 'ROAS değeri en yüksek kampanyanın taslak kopyasını oluşturur.', foot: best ? btn('Çoğalt', act(() => api('POST', `/campaigns/${best.id}/duplicate`), 'Kopya taslak olarak eklendi.')) : '' },
+      ], 280) }) + mtTabs +
+      kpis([['Harcama', tl(sp), 'Son ' + S.range + ' gün'], ['Gelir', tl(rev), 'Reklamdan gelen'], ['Dönüşüm', n(conv), 'Satış ya da form'], ['EBM', conv ? tl(sp / conv) : '–', 'Edinme başı maliyet'], ['Tıklama', n(sum(c, 'clicks')), 'Tüm platformlar']]) +
+      chart({ revenue: 'Gelir', clicks: 'Tıklama', spend: 'Harcama' }[key], d.daily, key, fmt) +
+      box({ title: 'Kampanyalar', act: ['Tümünü yönet', () => go('#/panel/ads')], body: table([['Kampanya'], ['Platform']].concat(cols), c.map((q) => [esc(q.name), platCell(q.platform)].concat(cell(q)))) });
+  },
+
+  async ads() {
+    const all = (await api('GET', '/overview?' + rangeQ())).campaigns, c = all.filter((q) => q.platform === S.plat);
+    const sp = sum(c, 'spend'), rev = sum(c, 'revenue'), clicks = sum(c, 'clicks'), maxR = Math.max(1, ...c.filter((q) => q.spend).map((q) => q.revenue / q.spend));
+    const budget = (q) => modal('Günlük bütçe: ' + q.name, [{ name: 'daily_budget', label: 'Günlük bütçe (₺)', type: 'number', value: q.daily_budget }], 'Kaydet', (v) => api('PATCH', '/campaigns/' + q.id, { daily_budget: Number(v.daily_budget) }));
+    return seg('Platform', ['Meta', 'Google'], S.plat, (o) => { S.plat = o; render(); }, ['TikTok']) +
+      kpis([['Harcanan', tl(sp)], ['Dönüşüm değeri', tl(rev)], ['ROAS', roas(rev, sp)], ['Tıklama', n(clicks)], ['TBM', clicks ? (sp / clicks).toFixed(2).replace('.', ',') + ' ₺' : '–', 'Tıklama başı maliyet']]) +
+      box({ title: S.plat + ' kampanyaları', desc: 'Son ' + S.range + ' gün', act: ['Kampanya oluştur', () => newCampaign({ platforms: [S.plat] })], body: table(
+        [['Kampanya'], ['Durum'], ['Bütçe', 1], ['Harcanan', 1], ['Gösterim', 1], ['Tıklama', 1], ['ROAS', 1], ['Gelir', 1], ['', 1]],
+        c.map((q) => [esc(q.name) + `<small>${esc([q.goal, q.audience].filter(Boolean).join(' · '))}</small>`, statusTag(q), tl(q.daily_budget) + '<small>günlük</small>', tl(q.spend), n(q.impr), n(q.clicks), roas(q.revenue, q.spend) + meter(q.spend ? (q.revenue / q.spend / maxR) * 100 : 0), tl(q.revenue),
+          `<div class="rowact">${btn('Bütçe', () => budget(q), 'ghost sm')}${q.status === 'draft' ? btn('Sil', act(() => api('DELETE', '/campaigns/' + q.id), 'Taslak silindi.'), 'danger sm') : toggle(q.status === 'active', q.name + ' kampanyası açık', act(() => api('PATCH', '/campaigns/' + q.id, { status: q.status === 'active' ? 'paused' : 'active' })))}</div>`]),
+        'Bu platformda kampanya yok.', 1000) });
+  },
+
+  async new() {
+    const d = S.draft;
+    return box({ title: 'Tek tıkla kampanya', desc: 'Hedefi ve bütçeyi gir, gerisini panel kursun.', body:
+      note('Reklam hesabı bağlantısı bir sonraki aşamada geliyor. O zamana kadar kampanyalar taslak olarak kaydedilir, yayına çıkmaz.', 'warn') +
+      form([
+        { name: 'name', label: 'Kampanya adı', value: d.name || '', ph: 'Örn. Hafta sonu kampanyası' },
+        { name: 'goal', label: 'Kampanya amacı', type: 'radio', value: 'Satış', opts: ['Satış', 'Potansiyel müşteri', 'Site trafiği', 'Mesaj'] },
+        { name: 'platforms', label: 'Platform', type: 'check', value: d.platforms || ['Meta', 'Google'], opts: ['Meta', 'Google'] },
+        { name: 'daily_budget', label: 'Toplam günlük bütçe (₺)', type: 'number', value: 300 },
+        { name: 'audience', label: 'Hedef kitle (isteğe bağlı)', value: d.audience || '', required: false, ph: 'Hedef kitle ekranından da seçebilirsin' },
+      ], 'Taslak olarak kaydet', async (v, f) => { const r = await api('POST', '/campaigns', { ...v, platforms: new FormData(f).getAll('platforms'), daily_budget: Number(v.daily_budget) }); S.draft = {}; toast(r.created + ' taslak kampanya oluşturuldu.'); S.plat = new FormData(f).getAll('platforms')[0]; go('#/panel/ads'); }) });
+  },
+
+  async strat() {
+    return note('AI strateji, kampanyaları senin yerine kurup yönettiği için reklam hesabı bağlantısına ihtiyaç duyar. Bağlantı aşaması tamamlanınca bu ekran açılacak.', 'warn') +
+      box({ title: 'Nasıl çalışacak?', desc: 'Üç aşamalı otomatik büyüme döngüsü', body: cards([
+        { tag: 'Aşama 1', kind: 'info', title: 'Test', desc: 'Farklı kitle ve içerik eşleşmeleri küçük bütçelerle denenir: geniş kitle, ilgi alanı, site ziyaretçileri, en çok etkileşim alan gönderiler.' },
+        { tag: 'Aşama 2', kind: 'info', title: 'Ölçekleme', desc: 'Testte kazanan eşleşmelerin bütçesi artırılır, kaybedenler kapatılır.' },
+        { tag: 'Aşama 3', kind: 'info', title: 'Sürekli döngü', desc: 'Yeni ürün ve gönderiler geldikçe test yeniden başlar, kazananlar ana kampanyaya eklenir.' }]) });
+  },
+
+  async opt() {
+    const d = await api('GET', '/rules'), onCount = d.rules.filter((r) => r.enabled).length, cnt = (k) => d.log.filter((l) => l.kind === k).length;
+    const [flt, fltTabs] = tabs('Kural türü', ['Tüm kurallar', 'ROAS tabanlı', 'EBM tabanlı']);
+    const groups = { 'Artırma': 'İyi giden kampanyalara daha fazla bütçe.', 'Azaltma': 'Verimi düşen kampanyalardan bütçe çek.', 'Kapatma': 'Para yakan kampanyaları durdur.', 'Açma': 'Toparlanan kampanyaları yeniden yayına al.' };
+    return kpis([['Açık kural', onCount + ' / ' + d.limit, 'Paket limiti'], ['Bütçe artırma', n(cnt('up')), 'Son 50 işlemde'], ['Bütçe azaltma', n(cnt('down'))], ['Kapatma', n(cnt('off'))], ['Açma', n(cnt('on'))]]) +
+      note('Açık kurallar saatte bir kendiliğinden çalışır. Aynı kampanyaya 24 saatte en fazla bir işlem yapılır.', '', 'Şimdi çalıştır', act(() => api('POST', '/rules-run'), (r) => (r.done.length ? r.done.length + ' kampanyada işlem yapıldı.' : 'Kurallara uyan kampanya yok, işlem yapılmadı.'))) + fltTabs +
+      Object.keys(groups).map((g) => { const items = d.rules.filter((r) => r.group === g && (flt === 'Tüm kurallar' || flt.startsWith(r.basis))); return items.length ? box({ title: g + ' kuralları', desc: groups[g], body: cards(items.map((r) => ({ tag: r.basis + ' tabanlı', kind: r.basis === 'ROAS' ? 'info' : 'warn', title: r.title, desc: r.desc, foot: `<b class="small">${r.enabled ? 'Açık' : 'Kapalı'}</b>` + toggle(r.enabled, 'Kural açık: ' + r.title, act(() => api('PUT', '/rules/' + r.id, { enabled: !r.enabled }))) })), 300) }) : ''; }).join('') +
+      box({ title: 'İşlem geçmişi', desc: 'Sistemin yaptığı son işlemler', body: table([['Zaman'], ['Kampanya'], ['Platform'], ['Kural'], ['İşlem']], d.log.map((l) => [stamp(l.at), esc(l.campaign_name), platCell(l.platform), esc(l.rule), esc(l.action)]), 'Henüz işlem yok.') });
+  },
+
+  async chat() {
+    const d = await api('GET', '/assistant');
+    const ask = (key, text) => act(async () => { const r = await api('POST', '/assistant', { key, text }); S.chat.unshift({ q: text, a: r.answer }); });
+    return box({ title: 'Reklamların hakkında sor', desc: 'Hazır sorular bu işletmenin verisinden hesaplanır.', body:
+      `<div style="display:flex;flex-wrap:wrap;gap:8px">${Object.entries(d.questions).map(([k, q]) => btn(q, ask(k, q), 'ghost')).join('')}</div>` +
+      form([{ name: 'text', label: 'Kendi sorun', ph: 'Örn. Hangi kampanyayı kapatmalıyım?' }], 'Gönder', (v) => ask(null, v.text)()) + (d.freeText ? '' : '<p class="small muted">Serbest sorular için yapay zeka modeli henüz bağlı değil.</p>') }) +
+      (S.chat.length ? box({ title: 'Konuşma', body: cards(S.chat.map((m) => ({ tag: 'Soru', kind: 'info', title: m.q, desc: m.a })), 2000) }) : '');
+  },
+
+  async aud() {
+    const A = {
+      'AI önerisi': [['Geniş kitle: uygun fiyat arayanlar', 'Fiyat karşılaştıran, indirim takip eden kullanıcılar.'], ['Geniş kitle: marka takipçileri', 'Sektördeki bilinen markaları takip edenler.'], ['Geniş kitle: kategori ilgilileri', 'Ürün ve hizmet kategorine ilgi gösterenler.']],
+      'Detaylı': [['25–45 yaş, 10 km çevre', 'İşletmeye yakın oturan ana müşteri kitlesi.'], ['Ebeveynler', 'Çocuklu aileler.'], ['Yeni taşınanlar', 'Son 6 ayda bölgeye taşınmış kişiler.']],
+      'Benzer': [['%1 müşteri benzeri', 'Mevcut müşterilere en çok benzeyen dar kitle.'], ['%3 müşteri benzeri', 'Daha geniş, erişimi yüksek benzer kitle.']],
+      'Yeniden hedefleme': [['Site ziyaretçileri (30 gün)', 'Son 30 günde siteye girip işlem yapmayanlar.'], ['Sepeti terk edenler (14 gün)', 'Sepete ekleyip satın almayanlar.'], ['Profille etkileşenler (60 gün)', 'Instagram ya da Facebook profiliyle etkileşime girenler.']],
+    };
+    const [ty, tyTabs] = tabs('Kitle türü', Object.keys(A));
+    return seg('Platform', ['Meta', 'Google'], S.plat, (o) => { S.plat = o; render(); }) + tyTabs +
+      box({ title: ty, desc: 'Hazır kitle şablonları. Hesap bağlanınca sektörüne özel öneriler burada çıkacak.', body: cards(A[ty].map((a) => ({ tag: S.plat, kind: 'info', title: a[0], desc: a[1], foot: btn('Reklam oluştur', () => newCampaign({ audience: a[0], platforms: [S.plat] })) })), 300) });
+  },
+
+  async design() {
+    const d = await api('GET', '/design'), [ty, tyTabs] = tabs('Tasarım türü', ['Görsel', 'Video', 'UGC']);
+    return tyTabs + kpis([['Kalan kredi', n(d.credits)], ['Bu işlemin maliyeti', d.cost[ty] + ' kredi', ty + ' başına'], ['İstek', n(d.items.length), 'Kayıtlı']]) +
+      box({ title: ty + ' isteği', desc: 'Üretim modeli henüz bağlı değil: istekler kaydedilir, kredi düşülmez.', body: form([
+        { name: 'prompt', label: ty === 'UGC' ? 'Senaryo (konuşma metni)' : 'İstek', type: 'area', ph: 'Örn. Ürünü sade bir arka plana yerleştir, üstte %20 indirim yazısı' },
+        { name: 'ratio', label: 'En / boy oranı', type: 'radio', value: '1:1', opts: ['1:1', '4:5', '9:16', '16:9'] },
+        ...(ty === 'Görsel' ? [] : [{ name: 'duration', label: 'Süre', type: 'radio', value: '4 sn', opts: ['4 sn', '8 sn'] }]),
+      ], 'İsteği kaydet', act((v) => api('POST', '/design', { ...v, type: ty }), (r) => r.message)) }) +
+      box({ title: 'İstekler', body: table([['Tarih'], ['Tür'], ['İstek'], ['Oran'], ['Durum']], d.items.map((i) => [stamp(i.created_at), esc(i.type), esc(i.prompt.slice(0, 80)), esc(i.ratio), tag('Model bekleniyor', 'warn')]), 'Henüz istek yok.') });
+  },
+
+  async rep() {
+    const [ty, tyTabs] = tabs('Rapor', ['Tümü', 'Meta', 'Google'], ['TikTok']);
+    const d = await api('GET', '/reports?' + rangeQ() + (ty === 'Tümü' ? '' : '&platform=' + ty)), c = d.campaigns;
+    const sp = sum(c, 'spend'), rev = sum(c, 'revenue'), conv = sum(c, 'conv'), impr = sum(c, 'impr'), clicks = sum(c, 'clicks');
+    return tyTabs + kpis([['Gelir', tl(rev)], ['Harcama', tl(sp)], ['ROAS', roas(rev, sp)], ['Dönüşüm', n(conv)], ['Gösterim', n(impr)], ['Tıklama oranı', impr ? '%' + ((clicks / impr) * 100).toFixed(2).replace('.', ',') : '–']]) +
+      chart('Gelir', d.daily, 'revenue', tl) +
+      box({ title: 'Kampanya kırılımı', body: table([['Kampanya'], ['Platform'], ['Harcanan', 1], ['Gelir', 1], ['ROAS', 1], ['Dönüşüm', 1], ['EBM', 1]], c.map((q) => [esc(q.name), platCell(q.platform), tl(q.spend), tl(q.revenue), roas(q.revenue, q.spend), n(q.conv), q.conv ? tl(q.spend / q.conv) : '–']), 'Bu aralıkta veri yok.') });
+  },
+
+  async cat() {
+    const d = await api('GET', '/catalog'), [ty, tyTabs] = tabs('Katalog', ['Ürünler', 'Ürün setleri']);
+    if (ty === 'Ürünler') return tyTabs + box({ title: 'Ürünler', desc: d.products.length + ' ürün', body: table([['Ürün'], ['Fiyat', 1], ['Stok'], ['', 1]], d.products.map((p) => [esc(p.title), tl(p.price), tag(p.in_stock ? 'Stokta' : 'Tükendi', p.in_stock ? 'ok' : 'bad'), `<div class="rowact">${btn('Sil', act(() => api('DELETE', '/catalog/products/' + p.id)), 'danger sm')}</div>`]), 'Katalogda ürün yok.') }) +
+      box({ title: 'Ürün ekle', desc: 'E-ticaret altyapısı bağlanınca ürünler kendiliğinden gelecek.', body: form([{ name: 'title', label: 'Ürün adı' }, { name: 'price', label: 'Fiyat (₺)', type: 'number' }], 'Ürünü ekle', act((v) => api('POST', '/catalog/products', { title: v.title, price: Number(v.price) }), 'Ürün eklendi.')) });
+    return tyTabs + box({ title: 'Ürün setleri', body: table([['Set'], ['', 1]], d.sets.map((s) => [esc(s.name), `<div class="rowact">${btn('Reklam oluştur', () => newCampaign({ name: s.name + ' seti' }), 'ghost sm')}${btn('Sil', act(() => api('DELETE', '/catalog/sets/' + s.id)), 'danger sm')}</div>`]), 'Henüz set yok.', 400) }) +
+      box({ title: 'Özel set oluştur', body: form([{ name: 'name', label: 'Set adı', ph: 'Örn. Kış indirimi' }], 'Seti ekle', act((v) => api('POST', '/catalog/sets', v), 'Set eklendi.')) });
+  },
+
+  async seo() {
+    const d = await api('GET', '/seo'), sel = d.reports.find((r) => r.id === S.seoSel) || d.reports[0];
+    const L = { ok: ['Sorunsuz', 'ok'], warn: ['Orta sorun', 'warn'], bad: ['Ciddi sorun', 'bad'] }, cnt = (k) => sel.checks.filter((c) => c.level === k).length;
+    return box({ title: 'Site analizi', desc: 'Ana sayfa taranır ve temel SEO kontrolleri yapılır.', body: form([{ name: 'url', label: 'Site adresi', ph: 'www.ornek.com' }], 'Analiz et', act(async (v) => { S.seoSel = (await api('POST', '/seo', v)).id; }, 'Analiz tamamlandı.')) }) +
+      (sel ? kpis([['SEO puanı', String(sel.score), sel.url], ['Sorunsuz', String(cnt('ok'))], ['Orta sorun', String(cnt('warn'))], ['Ciddi sorun', String(cnt('bad'))]]) +
+        box({ title: 'Kontroller', desc: sel.url + ' · ' + stamp(sel.created_at), body: table([['Kontrol'], ['Durum'], ['Sonuç']], sel.checks.map((c) => [esc(c.name), tag(...L[c.level]), esc(c.detail)])) }) : '') +
+      (d.reports.length > 1 ? box({ title: 'Önceki analizler', body: table([['Site'], ['Puan', 1], ['Tarih'], ['', 1]], d.reports.map((r) => [esc(r.url), String(r.score), stamp(r.created_at), `<div class="rowact">${btn('Aç', () => { S.seoSel = r.id; render(); }, 'ghost sm')}</div>`]), '', 480) }) : '');
+  },
+
+  async integ() {
+    const G = [['Reklam platformları', ['Meta Ads', 'Google Ads', 'TikTok Ads']], ['Raporlama', ['Google Analytics', 'Search Console']], ['E-ticaret altyapıları', ['Shopify', 'ikas', 'Ticimax', 'ideasoft']]];
+    return note('Bağlantılar bir sonraki geliştirme aşamasında açılacak. İlk sırada Meta Ads ve Google Ads var.', 'warn') +
+      G.map((g) => box({ title: g[0], body: cards(g[1].map((s) => ({ tag: 'Sonraki aşama', kind: 'warn', title: s, desc: 'Bağlantı, servisin kendi giriş ekranından izin verilerek yapılacak; şifre paylaşılmaz.' })), 220) })).join('');
+  },
+
+  async billing() {
+    const d = await api('GET', '/billing'), s = d.subscription, owner = S.me.role === 'owner';
+    const ST = { trial: ['Deneme', 'info'], active: ['Aktif', 'ok'], expired: ['Süresi doldu', 'bad'], canceled: ['İptal edildi', 'bad'], past_due: ['Ödeme bekliyor', 'bad'], none: ['Yok', ''] };
+    const pick = act(async (id) => { const r = await api('POST', '/billing/checkout', { planId: id }); location.hash = r.url; });
+    return kpis([['Paket', s.planName, ST[s.status][0]], ['Kalan süre', s.daysLeft + ' gün', 'Bitiş: ' + day(s.periodEnd)], ['Kural', d.usage.rules + ' / ' + s.limits.max_rules], ['Kullanıcı', d.usage.members + ' / ' + s.limits.max_members], ['Kampanya', d.usage.campaigns + ' / ' + s.limits.max_campaigns], ['Kredi', n(d.credits)]]) +
+      (s.status === 'active' && owner ? note(s.cancelAtPeriodEnd ? 'Aboneliğin dönem sonunda (' + day(s.periodEnd) + ') sona erecek.' : 'Aboneliğin ' + day(s.periodEnd) + ' tarihinde yenilenecek.', s.cancelAtPeriodEnd ? 'warn' : 'ok', s.cancelAtPeriodEnd ? 'İptalden vazgeç' : 'Aboneliği iptal et', act(() => api('POST', '/billing/cancel', { resume: s.cancelAtPeriodEnd }))) : '') +
+      (d.provider === 'mock' ? note('Ödeme sistemi test modunda: gerçek tahsilat yapılmaz.', 'warn') : '') +
+      box({ title: 'Paketler', desc: 'Aylık fiyatlar', body: cards(d.plans.map((p) => ({ tag: p.id === s.planId && s.status === 'active' ? 'Mevcut paket' : '', kind: 'ok', title: p.name + ' · ' + tl(p.price) + ' / ay', desc: `${p.max_rules} otomatik kural · ${p.max_members} kullanıcı · ${p.max_campaigns} kampanya · ayda ${p.monthly_credits} tasarım kredisi`, foot: owner ? btn(p.id === s.planId && s.status === 'active' ? 'Yenile' : 'Bu paketi seç', () => pick(p.id)) : '' })), 280) }) +
+      box({ title: 'Faturalar', body: table([['Tarih'], ['Paket'], ['Tutar', 1], ['Durum'], ['Dönem']], d.invoices.map((i) => [stamp(i.created_at), esc(i.plan_id), tl(i.amount), tag(i.status === 'paid' ? 'Ödendi' : 'Başarısız', i.status === 'paid' ? 'ok' : 'bad'), i.period_end ? day(i.period_start) + ' – ' + day(i.period_end) : '–']), 'Henüz fatura yok.') });
+  },
+
+  async acct() {
+    const t = await api('GET', '/team'), owner = S.me.role === 'owner';
+    return box({ title: 'Profil', body: form([{ name: 'name', label: 'Ad soyad', value: S.me.user.name }, ...(owner ? [{ name: 'business', label: 'İşletme adı', value: S.me.business.name }] : [])], 'Kaydet', act((v) => api('PUT', '/account', v), 'Kaydedildi.')) }) +
+      box({ title: 'Şifre', body: form([{ name: 'current', label: 'Mevcut şifre', type: 'password', auto: 'current-password' }, { name: 'next', label: 'Yeni şifre (en az 8 karakter)', type: 'password' }], 'Şifreyi değiştir', act((v) => api('PUT', '/account/password', v), 'Şifre değiştirildi.')) }) +
+      box({ title: 'Ekip', desc: t.members.length + ' / ' + t.limit + ' kullanıcı', body: table([['Ad'], ['E-posta'], ['Rol'], ['Son giriş'], ['', 1]], t.members.map((m) => [esc(m.name), esc(m.email), tag(m.role === 'owner' ? 'Sahip' : 'Üye', m.role === 'owner' ? 'info' : ''), m.last_login ? stamp(m.last_login) : '–', owner && m.role !== 'owner' ? `<div class="rowact">${btn('Çıkar', act(() => api('DELETE', '/team/' + m.id), 'Kullanıcı çıkarıldı.'), 'danger sm')}</div>` : ''])) +
+        (owner ? form([{ name: 'name', label: 'Ad soyad' }, { name: 'email', label: 'E-posta', type: 'email' }, { name: 'password', label: 'Geçici şifre (en az 8 karakter)', type: 'password' }], 'Kullanıcı ekle', act((v) => api('POST', '/team', v), 'Kullanıcı eklendi.')) : '') }) +
+      (owner ? box({ title: 'Örnek veri', desc: 'Kayıt sırasında yüklenen örnek kampanya ve ürünleri kalıcı olarak siler.', body: `<div>${btn('Örnek veriyi sil', act(() => api('DELETE', '/demo'), 'Örnek veri silindi.'), 'danger')}</div>` }) : '');
+  },
+};
+const NAV = [['Komuta', [['home', 'Ana ekran'], ['ads', 'Reklam yöneticisi']]], ['Yapay zeka', [['strat', 'AI strateji'], ['opt', 'Optimizasyon'], ['chat', 'AI asistan'], ['aud', 'Hedef kitle'], ['design', 'Tasarım']]], ['Varlıklar', [['rep', 'Raporlar'], ['cat', 'Katalog'], ['seo', 'SEO']]], ['Hesap', [['integ', 'Entegrasyon'], ['billing', 'Abonelik'], ['acct', 'Hesabım']]]];
+
+// ---------- Yönetim ekranları ----------
+const ADMIN = {
+  async ozet() {
+    const d = await api('GET', '/admin/summary');
+    return kpis([['Aylık yinelenen gelir', tl(d.mrr), 'Aktif, iptal etmemiş aboneler'], ['Son 30 gün tahsilat', tl(d.revenue30)], ['Aktif abone', n(d.active)], ['Denemede', n(d.trial)], ['Süresi biten', n(d.ended)], ['İşletme', n(d.businesses), 'Son 30 günde ' + d.signups30 + ' yeni'], ['Kullanıcı', n(d.users)]]) +
+      (d.provider === 'mock' ? note('Ödeme sağlayıcısı test modunda (mock). Satışa açmadan önce gerçek sağlayıcı bağlanmalı; şu an gelir rakamları test ödemelerinden oluşur.', 'warn') : '');
+  },
+  async isletmeler() {
+    const d = await api('GET', '/admin/businesses');
+    const ST = { trial: ['Deneme', 'info'], active: ['Aktif', 'ok'], expired: ['Süresi doldu', 'bad'], canceled: ['İptal', 'bad'], past_due: ['Ödeme bekliyor', 'bad'], none: ['Yok', ''] };
+    const manage = (b) => modal('Yönet: ' + b.name, [
+      { name: 'planId', label: 'Paket tanımla (30 gün, faturasız)', type: 'radio', value: '', opts: [['', 'Değiştirme']].concat(d.plans.map((p) => [p.id, p.name])) },
+      { name: 'extendDays', label: 'Süreyi uzat (gün)', type: 'number', required: false, ph: '0' }, { name: 'addCredits', label: 'Kredi ekle / çıkar', type: 'number', required: false, ph: '0' },
+    ], 'Uygula', async (v) => { const body = {}; if (v.planId) body.planId = v.planId; if (Number(v.extendDays)) body.extendDays = Number(v.extendDays); if (Number(v.addCredits)) body.addCredits = Number(v.addCredits); if (Object.keys(body).length) await api('PATCH', '/admin/businesses/' + b.id, body); toast('Uygulandı.'); });
+    const add = () => modal('Yeni işletme', [
+      { name: 'business', label: 'İşletme adı' }, { name: 'name', label: 'Sahibinin adı soyadı' }, { name: 'email', label: 'Sahibinin e-postası', type: 'email' },
+      { name: 'password', label: 'Geçici şifre (en az 8 karakter)', type: 'password' },
+      { name: 'planId', label: 'Paket', type: 'radio', value: d.plans[d.plans.length - 1].id, opts: d.plans.map((p) => [p.id, p.name]) },
+      { name: 'days', label: 'Süre (gün)', type: 'number', value: 365 },
+      { name: 'demo', label: 'Örnek veri', type: 'radio', value: '1', opts: [['1', 'Yüklensin'], ['', 'Boş başlasın']] },
+    ], 'İşletmeyi aç', async (v) => { await api('POST', '/admin/businesses', { ...v, days: Number(v.days), demo: !!v.demo }); toast('İşletme açıldı. Giriş bilgilerini sahibine ilet.'); });
+    return box({ title: 'İşletmeler', desc: d.businesses.length + ' kayıt', act: ['+ İşletme ekle', add], body: table([['İşletme'], ['Paket'], ['Abonelik'], ['Bitiş'], ['Kredi', 1], ['Kullanıcı', 1], ['Kampanya', 1], ['', 1]], d.businesses.map((b) => [
+      esc(b.name) + `<small>${esc(b.owner || '')}</small>`, esc(b.subscription.planName), tag(...ST[b.subscription.status]) + (b.status === 'suspended' ? ' ' + tag('Askıda', 'bad') : ''), day(b.subscription.periodEnd), n(b.credits), n(b.members), n(b.campaigns),
+      `<div class="rowact">${btn('Yönet', () => manage(b), 'ghost sm')}${btn(b.status === 'active' ? 'Askıya al' : 'Aç', act(() => api('PATCH', '/admin/businesses/' + b.id, { status: b.status === 'active' ? 'suspended' : 'active' })), b.status === 'active' ? 'danger sm' : 'sm')}${btn('Olarak gör', async () => { await api('POST', '/admin/impersonate/' + b.id); go('#/panel/home'); }, 'sm')}</div>`]), 'Henüz işletme yok.', 1100) });
+  },
+  async kullanicilar() {
+    const d = await api('GET', '/admin/users');
+    return box({ title: 'Kullanıcılar', desc: d.users.length + ' kayıt', body: table([['Ad'], ['E-posta'], ['İşletme'], ['Rol'], ['Kayıt'], ['Son giriş']], d.users.map((u) => [esc(u.name), esc(u.email), esc(u.business || '–'), u.is_admin ? tag('Yönetici', 'info') : tag('Kullanıcı'), day(u.created_at), u.last_login ? stamp(u.last_login) : '–'])) });
+  },
+  async paketler() {
+    const d = await api('GET', '/admin/plans'), F = [['price', 'Aylık fiyat (₺)'], ['max_rules', 'Kural limiti'], ['max_members', 'Kullanıcı limiti'], ['max_campaigns', 'Kampanya limiti'], ['monthly_credits', 'Aylık kredi']];
+    const edit = (p) => modal('Paket: ' + p.name, [{ name: 'name', label: 'Paket adı', value: p.name }].concat(F.map((f) => ({ name: f[0], label: f[1], type: 'number', value: p[f[0]] }))).concat([{ name: 'active', label: 'Satışta', type: 'radio', value: p.active ? '1' : '0', opts: [['1', 'Evet'], ['0', 'Hayır']] }]), 'Kaydet',
+      async (v) => { await api('PUT', '/admin/plans/' + p.id, { name: v.name, active: v.active === '1', ...Object.fromEntries(F.map((f) => [f[0], Number(v[f[0]])])) }); toast('Paket güncellendi.'); });
+    return box({ title: 'Paketler', desc: 'Fiyat ve limit değişiklikleri yeni dönemlerde geçerli olur.', body: cards(d.plans.map((p) => ({ tag: p.active ? 'Satışta' : 'Kapalı', kind: p.active ? 'ok' : 'bad', title: p.name + ' · ' + tl(p.price) + ' / ay', desc: `${p.max_rules} kural · ${p.max_members} kullanıcı · ${p.max_campaigns} kampanya · ${p.monthly_credits} kredi`, foot: btn('Düzenle', () => edit(p)) })), 280) });
+  },
+  async faturalar() {
+    const d = await api('GET', '/admin/invoices');
+    return box({ title: 'Faturalar', desc: 'Son 200 kayıt', body: table([['Tarih'], ['İşletme'], ['Paket'], ['Tutar', 1], ['Durum'], ['Sağlayıcı']], d.invoices.map((i) => [stamp(i.created_at), esc(i.business || '–'), esc(i.plan_id), tl(i.amount), tag(i.status === 'paid' ? 'Ödendi' : 'Başarısız', i.status === 'paid' ? 'ok' : 'bad'), esc(i.provider || '')]), 'Henüz fatura yok.') });
+  },
+  async kayitlar() {
+    const d = await api('GET', '/admin/audit');
+    return box({ title: 'Kayıt defteri', desc: 'Son 200 işlem', body: table([['Zaman'], ['Kullanıcı'], ['İşletme'], ['İşlem'], ['Ayrıntı']], d.audit.map((a) => [stamp(a.at), esc(a.user || 'sistem'), esc(a.business || '–'), esc(a.action), esc(a.detail)]), 'Kayıt yok.') });
+  },
+};
+const ADMIN_NAV = [['ozet', 'Özet'], ['isletmeler', 'İşletmeler'], ['kullanicilar', 'Kullanıcılar'], ['paketler', 'Paketler'], ['faturalar', 'Faturalar'], ['kayitlar', 'Kayıt defteri']];
+
+// ---------- Sayfa kabukları ----------
+function authPage(register) {
+  const submit = async (v) => { await api('POST', register ? '/auth/register' : '/auth/login', { ...v, demo: v.demo === 'on' }); S.me = null; go('#/panel/home'); };
+  return `<div class="auth"><div class="bento">
+    <div class="lead"><div class="brand" style="padding:0"><i></i>Reggie ADS</div><h1>Reklam işi, kolay hali.</h1></div>
+    <div style="background:var(--peach)"><span>Tek panel</span><strong>Meta + Google</strong></div>
+    <div style="background:var(--lemon)"><span>Otomatik kurallar</span><strong>7/24</strong></div>
+    <div style="background:var(--ink);color:#fff"><span>Raporlar</span><strong>Tek ekran</strong></div>
+    <div class="wide">${tag('Kampanyalar', 'info')}${tag('Raporlar', 'warn')}${tag('SEO', 'ok')}<span>Kampanya, kural ve rapor aynı yerde; karmaşık menü yok.</span></div>
+  </div><div class="authcard"><form ${on(submit)}>
+    <div><h2>${register ? 'Hesap oluştur' : 'Tekrar hoş geldin'}</h2><p class="muted" style="margin:6px 0 0">${register ? '14 gün ücretsiz dene, kart gerekmez.' : 'Kaldığın yerden devam edelim.'}</p></div>
+    ${(register ? [{ name: 'name', label: 'Ad soyad' }, { name: 'business', label: 'İşletme adı' }] : []).concat([{ name: 'email', label: 'E-posta', type: 'email', ph: 'ad@isletme.com' }, { name: 'password', label: register ? 'Şifre (en az 8 karakter)' : 'Şifre', type: 'password', auto: register ? 'new-password' : 'current-password' }]).map(field).join('')}
+    ${register ? '<label class="check"><input type="checkbox" name="demo" checked><span>Örnek veriyle başla (sonra silinebilir)</span></label>' : ''}
+    <button class="btn primary">${register ? 'Hesabı oluştur' : 'Panele gir'}</button>
+    <p class="muted" style="margin:0;text-align:center">${register ? 'Zaten hesabın var mı? <a href="#/giris">Giriş yap</a>' : S.signup ? 'Hesabın yok mu? <a href="#/kayit">Kayıt ol</a>' : 'Hesap açtırmak için yöneticinle iletişime geç.'}</p>
+  </form></div></div>`;
+}
+const logout = async () => { await api('POST', '/auth/logout'); S.me = null; S.chat = []; go('#/giris'); };
+function shell(title, sub, navHtml, body, topRight) {
+  const m = S.me;
+  return `<div class="shell"><aside class="side"><div class="brand"><i></i>Reggie ADS</div>
+    <div class="bizbox"><span class="label">${esc(sub.label)}</span><b>${esc(sub.name)}</b><span class="small muted">${esc(sub.info)}</span></div>
+    <nav aria-label="Ana menü">${navHtml}</nav>${btn('Çıkış yap', logout, 'ghost')}</aside>
+    <main class="main"><div class="top"><div><span class="muted" style="font-weight:500">${esc(m.user.name)}</span>${m.user.isAdmin ? tag('Yönetici', 'info') : ''}${btn('Çıkış', logout, 'ghost sm')}</div><div>${topRight || ''}</div></div>
+    <header class="head"><div><div class="label">${esc(sub.name)}</div><h1>${esc(title)}</h1></div></header>${body}</main></div>`;
+}
+const navLinks = (groups, base, cur) => { let i = 0; return groups.map((g) => `<div><span class="label">${esc(g[0])}</span>${g[1].map(([id, label]) => `<a href="${base}${id}"${id === cur ? ' aria-current="page"' : ''}><span>${String(++i).padStart(2, '0')}</span>${esc(label)}${g[0] === 'Yapay zeka' ? '<em>AI</em>' : ''}</a>`).join('')}</div>`).join(''); };
+
+async function payPage(token) {
+  const p = await api('GET', '/billing/payment/' + token), pay = (outcome) => async () => { await api('POST', '/billing/mock-pay', { token, outcome }); toast(outcome === 'success' ? 'Ödeme alındı, aboneliğin aktif.' : 'Ödeme başarısız oldu.', outcome !== 'success'); go('#/panel/billing'); };
+  return `<div class="auth" style="justify-content:center;align-items:center"><div class="authcard" style="flex:0 1 520px"><div style="display:flex;flex-direction:column;gap:18px;width:100%">
+    ${note('Test ödeme ekranı: gerçek tahsilat yapılmaz.', 'warn')}<div><h2>${esc(p.planName)} paketi</h2><p class="muted" style="margin:6px 0 0">Aylık abonelik</p></div>
+    <div class="kpi" style="background:var(--lemon)"><b>Ödenecek tutar</b><div><strong>${tl(p.amount)}</strong><span>30 günlük dönem</span></div></div>
+    ${p.status === 'pending' ? btn('Ödemeyi onayla (test)', pay('success'), 'primary') + btn('Başarısız ödeme dene', pay('fail'), 'ghost') : note('Bu ödeme zaten işlendi.', '')}
+    ${btn('Vazgeç', () => go('#/panel/billing'), 'ghost')}</div></div></div>`;
+}
+
+async function render() {
+  H = []; secNo = 0;
+  const [, area, name] = location.hash.split('/');
+  try { S.me = await api('GET', '/auth/me'); } catch { S.me = null; }
+  const m = S.me;
+  try {
+    if (!m) { S.signup = (await api('GET', '/auth/config')).signup; app.innerHTML = authPage(S.signup && area === 'kayit'); return; }
+    if (area === 'odeme' && m.business) { app.innerHTML = await payPage(name); return; }
+    if (area === 'admin' && m.user.isAdmin) {
+      const cur = ADMIN[name] ? name : 'ozet';
+      app.innerHTML = shell(ADMIN_NAV.find((a) => a[0] === cur)[1], { label: 'Yönetim paneli', name: 'Tüm işletmeler', info: 'Yalnızca yöneticiler görür' }, navLinks([['Yönetim', ADMIN_NAV]], '#/admin/', cur) + (m.business ? `<div><a href="#/panel/home">← Panele dön</a></div>` : ''), await ADMIN[cur]());
+      return;
+    }
+    if (!m.business) { if (m.user.isAdmin) return go('#/admin/ozet'); app.innerHTML = `<div class="auth">${note('Bu hesaba bağlı bir işletme yok.', 'bad', 'Çıkış yap', logout)}</div>`; return; }
+    const cur = SCREENS[name] ? name : 'home', s = m.subscription;
+    const title = cur === 'new' ? 'Kampanya oluştur' : NAV.flatMap((g) => g[1]).find((x) => x[0] === cur)[1];
+    const banners = (m.impersonating ? note('Bu işletmeyi yönetici olarak görüntülüyorsun.', 'warn', 'Yönetime dön', async () => { await api('POST', '/admin/impersonate-stop'); go('#/admin/isletmeler'); }) : '') +
+      (m.business.status !== 'active' ? note('İşletme hesabı askıya alınmış. Panel salt okunur.', 'bad') : s.locked ? note('Aboneliğin sona erdi. Panel salt okunur; devam etmek için bir paket seç.', 'bad', 'Paketleri gör', () => go('#/panel/billing')) : s.status === 'trial' && cur !== 'billing' ? note('Ücretsiz deneme: ' + s.daysLeft + ' gün kaldı.', '', 'Paket seç', () => go('#/panel/billing')) : '');
+    const top = seg('Tarih aralığı', ['7 gün', '30 gün'], S.range + ' gün', (o) => { S.range = parseInt(o, 10); render(); }) + btn('+ Kampanya oluştur', () => newCampaign(), 'primary');
+    app.innerHTML = shell(title, { label: 'İşletme', name: m.business.name, info: s.planName + ' · ' + n(m.business.credits) + ' kredi' }, navLinks(NAV, '#/panel/', cur === 'new' ? 'ads' : cur) + (m.user.isAdmin ? `<div><a href="#/admin/ozet">Yönetim paneli →</a></div>` : ''), banners + await SCREENS[cur](), top);
+  } catch (e) {
+    if (e.status === 401) { S.me = null; return go('#/giris'); }
+    app.innerHTML = `<div class="auth">${note('Ekran yüklenemedi: ' + e.message, 'bad', 'Tekrar dene', render)}</div>`;
+  }
+}
+
+// Olaylar tek noktadan dinlenir; her düğme ve form data-on ile kendi işleyicisine bağlanır.
+const run = async (fn, ...a) => { try { await fn(...a); } catch (e) { toast(e.message, true); } };
+document.addEventListener('click', (e) => { const el = e.target.closest('button[data-on]'); if (el) { e.preventDefault(); run(H[el.dataset.on]); } });
+document.addEventListener('submit', (e) => { const f = e.target.closest('form[data-on]'); if (f) { e.preventDefault(); run(H[f.dataset.on], Object.fromEntries(new FormData(f)), f); } });
+window.addEventListener('hashchange', render);
+render();

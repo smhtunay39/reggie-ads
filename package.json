@@ -1,0 +1,18 @@
+{
+  "name": "reggie-ads",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Meta ve Google reklamları için çok kiracılı yönetim paneli",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "test": "node test/smoke.mjs"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "express": "^4.22.3"
+  }
+}
