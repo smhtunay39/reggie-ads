@@ -2,7 +2,7 @@
 
 Ubuntu 22.04 ya da 24.04 kurulu bir sunucu ve bu sunucunun IP adresini gösteren bir alan adı (ya da alt alan adı) gerekir.
 
-Kurulum şunları yapar: Node.js 22, uygulama servisi (çökerse kendiliğinden yeniden başlar), Caddy ile otomatik HTTPS, her gece veritabanı yedeği.
+Kurulum şunları yapar: Node.js 22, uygulama servisi (çökerse kendiliğinden yeniden başlar), HTTPS, her gece veritabanı yedeği. Sunucuda nginx çalışıyorsa site ona eklenir ve sertifika certbot ile alınır (mevcut sitelere dokunulmaz); nginx yoksa Caddy kurulur.
 
 ## 1. Alan adını sunucuya yönlendir
 
@@ -56,4 +56,4 @@ Kurulum bitince ekranda adres ve **yönetici şifresi** yazar. Şifre bir kez g�
 
 - Ayarlar: `/etc/reggie-ads.env` (değiştirince servisi yeniden başlat).
 - Veritabanı: `/var/lib/reggie-ads/panel.db`; yedekler `/var/lib/reggie-ads/yedek/` altında, son 14 tanesi saklanır. Yedekler aynı sunucuda durur; arada bir kendi bilgisayarına da indir.
-- Aynı sunucuya başka proje eklerken `/etc/caddy/sites/` altına o projenin kendi `.caddy` dosyasını koyman yeterli.
+- Site ayarı: nginx'te `/etc/nginx/sites-available/reggie-ads`, Caddy'de `/etc/caddy/sites/reggie-ads.caddy`.
