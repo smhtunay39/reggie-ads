@@ -38,13 +38,7 @@ Testleri çalıştırmak için: `npm test` (sunucuyu bellekte açar, 40 kontrol 
 
 ## Sunucuya kurma
 
-Uygulama tek bir Node.js süreci ve tek bir veritabanı dosyasından ibarettir.
-
-1. Kodu sunucuya koy, `npm install --omit=dev` çalıştır.
-2. `.env.example` içindeki değişkenleri sunucunun ortam değişkenleri olarak tanımla. `NODE_ENV=production` ve güçlü bir `ADMIN_PASSWORD` şart.
-3. `DB_FILE` kalıcı bir diskteki yola işaret etmeli; aksi halde sunucu yeniden başladığında veriler silinir. Bu dosyayı düzenli yedekle.
-4. Uygulamanın önüne HTTPS koy (çoğu barındırma hizmeti bunu kendisi yapar). Oturum çerezi canlı ortamda yalnızca HTTPS üzerinden gönderilir.
-5. `npm start` ile başlat.
+Adım adım anlatım: [deploy/KURULUM.md](deploy/KURULUM.md). Özetle sunucuda depoyu indirip `sudo bash deploy/kur.sh <alan-adı> <yönetici-e-postası>` çalıştırılır; güncelleme için `sudo bash deploy/guncelle.sh`.
 
 ## Klasör yapısı
 
@@ -61,6 +55,7 @@ server/
   demo.js     örnek veri
 public/
   index.html, app.css, app.js   arayüz (derleme adımı yok)
+deploy/                         sunucu kurulum, güncelleme, yedek ve şifre sıfırlama betikleri
 test/smoke.mjs                  uçtan uca API testi
 ```
 
