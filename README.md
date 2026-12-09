@@ -17,7 +17,9 @@ Herkese açık kayıt **kapalıdır**: işletmeleri yönetici, Yönetim paneli �
 
 | Konu | Durum |
 |---|---|
-| Meta / Google reklam hesabı bağlantısı | Yok. Kampanyalar taslak olarak kaydedilir, yayına çıkmaz. Panel, kayıt sırasında yüklenen **örnek veriyle** çalışır. |
+| Meta reklam hesabı | **Okuma var, yazma yok.** Hesap bağlanınca kampanyalar ve son 30 günün günlük rakamları çekilir, saatte bir yenilenir. Panel Meta'da hiçbir şeyi değiştirmez; Meta kampanyaları salt okunurdur ve otomatik kurallar onlara uygulanmaz. Gerçek Meta hesabıyla henüz denenmedi; testler sahte bir Meta sunucusuna karşı yapıldı. |
+| Google Ads bağlantısı | Yok. |
+| Panelden kampanya yayınlama | Yok. Panelde oluşturulan kampanyalar taslak olarak kaydedilir. |
 | Gerçek ödeme | Yok. `PAYMENT_PROVIDER=mock` bir test ödeme ekranı açar, tahsilat yapmaz. Kayıt kapalıyken sorun değil; kaydı herkese açmadan önce gerçek sağlayıcı bağlanmalı. |
 | Görsel / video üretimi | İstekler kaydedilir, üretim yapılmaz, kredi düşülmez. |
 | AI asistanda serbest soru | Yalnızca hazır sorular cevaplanır. |
@@ -34,7 +36,7 @@ npm start
 
 Tarayıcıda `http://localhost:3000` adresini aç. İlk açılışta terminalde yönetici hesabının e-postası ve şifresi **bir kez** yazılır; not al. Kendin belirlemek istersen çalıştırmadan önce `ADMIN_EMAIL` ve `ADMIN_PASSWORD` ortam değişkenlerini ver (`.env.example` dosyasına bak).
 
-Testleri çalıştırmak için: `npm test` (sunucuyu bellekte açar, 40 kontrol yapar).
+Testleri çalıştırmak için: `npm test` (sunucuyu bellekte açar, 63 kontrol yapar).
 
 ## Sunucuya kurma
 
@@ -50,6 +52,7 @@ server/
   panel.js    işletme panelinin tüm uçları (abonelik dahil)
   admin.js    yönetim panelinin uçları
   billing.js  paketler, deneme, limitler, fatura, ödeme sağlayıcı arayüzü
+  meta.js     Meta bağlantısı: giriş, hesap seçimi, kampanya ve rakam eşitleme (salt okuma)
   rules.js    otomatik kurallar ve motor
   seo.js      site tarayıcı
   demo.js     örnek veri
@@ -57,12 +60,13 @@ public/
   index.html, app.css, app.js   arayüz (derleme adımı yok)
 deploy/                         sunucu kurulum, güncelleme, yedek ve şifre sıfırlama betikleri
 test/smoke.mjs                  uçtan uca API testi
+test/mock-meta.mjs              testlerde kullanılan sahte Meta sunucusu
 ```
 
 ## Sıradaki adımlar
 
 1. **Gerçek ödeme sağlayıcısı.** `server/billing.js` içindeki `providers` nesnesine yeni bir sağlayıcı eklenir; sağlayıcıdan gelen ödeme bildirimi `billing.confirm()` fonksiyonunu çağırır. Bunun için sağlayıcıdan (ör. iyzico, PayTR) bir üye işyeri hesabı ve test anahtarları gerekir.
-2. **Meta bağlantısı.** Önce okuma (kampanya ve rakamları çekip `campaigns` / `metrics` tablolarına yazma), sonra yazma (aç/kapa, bütçe, kampanya yayınlama). Kural motoru ve tüm ekranlar bu tablolardan okuduğu için ayrıca değişmez.
+2. **Meta'da yazma.** Aç/kapa, bütçe değiştirme ve kampanya yayınlama (`ads_management` izni). O zaman kural motoru Meta kampanyalarına da uygulanır.
 3. **Google Ads bağlantısı.**
 4. **E-posta:** şifre sıfırlama, ekip daveti, fatura bildirimi.
 5. **Yasal metinler:** KVKK aydınlatma metni, kullanım koşulları, mesafeli satış sözleşmesi.

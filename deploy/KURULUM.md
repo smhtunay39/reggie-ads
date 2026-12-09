@@ -44,6 +44,23 @@ sudo bash deploy/kur.sh ads.alanadin.com sen@ornek.com
 
 Kurulum bitince ekranda adres ve **yönetici şifresi** yazar. Şifre bir kez gösterilir; not al.
 
+## Meta bağlantısını açma
+
+1. [developers.facebook.com](https://developers.facebook.com) üzerinde bir uygulama oluştur; Marketing API ve Facebook Login ürünlerini ekle.
+2. Facebook Login ayarlarında **Valid OAuth Redirect URIs** alanına panel adresinin sonuna `/api/meta/callback` ekleyerek yaz. Örnek: `https://ads.alanadin.com/api/meta/callback`. Adres harfi harfine aynı olmalı.
+3. Sunucuda `/etc/reggie-ads.env` dosyasının sonuna şu üç satırı ekle (`nano /etc/reggie-ads.env`):
+
+```
+APP_URL=https://ads.alanadin.com
+META_APP_ID=uygulama-kimliği
+META_APP_SECRET=uygulama-gizli-anahtarı
+```
+
+4. `sudo systemctl restart reggie-ads` ile servisi yeniden başlat.
+5. Panelde Entegrasyon ekranından "Meta hesabını bağla"ya bas.
+
+Panel yalnızca `ads_read` izni ister: kampanyaları ve rakamları okur, Meta'da hiçbir şeyi değiştirmez. Uygulama "geliştirme" modundayken yalnızca uygulamada rolü olan kişiler (yönetici, geliştirici, test kullanıcısı) bağlanabilir. Gizli anahtarı değiştirirsen bağlı hesapların yeniden bağlanması gerekir.
+
 ## Sonradan
 
 | İş | Komut (sunucuda, `/opt/reggie-ads` içinde) |

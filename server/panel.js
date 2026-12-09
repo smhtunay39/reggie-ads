@@ -53,8 +53,10 @@ r.post('/campaigns', write, (req, res) => {
   res.json({ ok: true, created: platforms.length });
 });
 
+const READONLY = 'Meta kampanyaları şimdilik salt okunur. Açma, kapama ve bütçe değişikliği bir sonraki aşamada gelecek.';
 r.patch('/campaigns/:id', write, (req, res) => {
   const c = own(req);
+  if (c.source === 'meta') fail(409, READONLY);
   if (req.body.status !== undefined) {
     if (!['active', 'paused'].includes(req.body.status)) fail(400, 'Geçersiz durum.');
     if (c.status === 'draft') fail(409, 'Taslak kampanya, reklam hesabı bağlandığında yayınlanabilir.');
@@ -75,7 +77,7 @@ r.post('/campaigns/:id/duplicate', write, (req, res) => {
   res.json({ ok: true });
 });
 
-r.delete('/campaigns/:id', write, (req, res) => { db.prepare('DELETE FROM campaigns WHERE id = ?').run(own(req).id); res.json({ ok: true }); });
+r.delete('/campaigns/:id', write, (req, res) => { const c = own(req); if (c.source === 'meta') fail(409, READONLY); db.prepare('DELETE FROM campaigns WHERE id = ?').run(c.id); res.json({ ok: true }); });
 
 // ---- Otomatik kurallar ----
 r.get('/rules', (req, res) => {

@@ -4,6 +4,7 @@ const express = require('express');
 const auth = require('./auth');
 const billing = require('./billing');
 const rules = require('./rules');
+const meta = require('./meta');
 
 const app = express();
 app.set('trust proxy', 1);
@@ -26,6 +27,7 @@ app.use('/api', (req, res, next) => {
 app.use('/api', auth.load);
 app.use('/api/auth', auth.router);
 app.use('/api/admin', require('./admin'));
+app.use('/api/meta', meta.router);
 app.use('/api', require('./panel'));
 app.use('/api', (req, res) => res.status(404).json({ error: 'Bulunamadı.' }));
 
@@ -33,7 +35,7 @@ app.use(express.static(path.join(__dirname, '..', 'public'), { extensions: ['htm
 
 app.use((err, req, res, next) => {
   const status = err.status || 500;
-  if (status >= 500) console.error(err);
+  if (!err.status) console.error(err);
   res.status(status).json({ error: status >= 500 && !err.status ? 'Beklenmeyen bir hata oluştu.' : err.message });
 });
 
@@ -43,6 +45,7 @@ function jobs() {
   safe('abonelik', () => billing.tick());
   setInterval(() => safe('kurallar', () => rules.runAll((id) => billing.state(id).locked)), 3600000).unref();
   setInterval(() => safe('abonelik', () => billing.tick()), 6 * 3600000).unref();
+  setInterval(() => meta.syncAll().catch((e) => console.error('[is] meta', e)), 3600000).unref();
 }
 
 if (require.main === module) {

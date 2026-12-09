@@ -70,9 +70,18 @@ CREATE TABLE IF NOT EXISTS credit_ledger (
   id INTEGER PRIMARY KEY, business_id INTEGER NOT NULL, delta INTEGER NOT NULL, reason TEXT NOT NULL, at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY, at TEXT NOT NULL, user_id INTEGER, business_id INTEGER, action TEXT NOT NULL, detail TEXT);
+CREATE TABLE IF NOT EXISTS meta_connections (
+  business_id INTEGER PRIMARY KEY REFERENCES businesses(id) ON DELETE CASCADE, token_enc TEXT NOT NULL, user_name TEXT,
+  account_id TEXT, account_name TEXT, currency TEXT, expires_at TEXT, connected_at TEXT NOT NULL, last_sync TEXT, last_error TEXT);
+CREATE TABLE IF NOT EXISTS oauth_states (
+  state TEXT PRIMARY KEY, business_id INTEGER NOT NULL, user_id INTEGER NOT NULL, created_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_campaigns_biz ON campaigns(business_id);
 CREATE INDEX IF NOT EXISTS idx_actions_biz ON actions(business_id, at);
 `);
+
+// Sonradan eklenen sütunlar: var olan veritabanları açılışta güncellenir.
+if (!db.prepare('PRAGMA table_info(campaigns)').all().some((c) => c.name === 'external_id')) db.exec('ALTER TABLE campaigns ADD COLUMN external_id TEXT');
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_campaigns_ext ON campaigns(business_id, source, external_id) WHERE external_id IS NOT NULL');
 
 const now = () => new Date().toISOString();
 const addDays = (d, n) => new Date(new Date(d).getTime() + n * 86400000).toISOString();

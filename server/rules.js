@@ -1,4 +1,6 @@
 // Otomatik kurallar: tanımlar ve motor. Kurallar son 30 günün verisine bakar.
+// Meta'dan okunan kampanyalar (source = 'meta') şimdilik kapsam dışıdır: panel henüz Meta'ya yazmadığı için
+// kural yalnızca paneldeki kaydı değiştirir, gerçek kampanyayı değil. Yazma aşamasında bu sınır kalkacak.
 const { db, now } = require('./db');
 
 const RULES = [
@@ -23,7 +25,7 @@ function run(businessId) {
   const since = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
   const rows = db.prepare(`SELECT c.*, COALESCE(SUM(m.spend),0) spend, COALESCE(SUM(m.revenue),0) revenue, COALESCE(SUM(m.conv),0) conv
     FROM campaigns c LEFT JOIN metrics m ON m.campaign_id = c.id AND m.day >= ?
-    WHERE c.business_id = ? AND c.status IN ('active','paused') GROUP BY c.id HAVING spend > 0`).all(since, businessId);
+    WHERE c.business_id = ? AND c.status IN ('active','paused') AND c.source != 'meta' GROUP BY c.id HAVING spend > 0`).all(since, businessId);
   const cutoff = new Date(Date.now() - COOLDOWN_HOURS * 3600000).toISOString();
   const recent = new Set(db.prepare('SELECT campaign_id FROM actions WHERE business_id = ? AND at > ?').all(businessId, cutoff).map((r) => r.campaign_id));
   const done = [];

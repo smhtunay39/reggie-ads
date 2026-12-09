@@ -2,6 +2,7 @@
 process.env.DB_FILE = ':memory:'; process.env.ADMIN_EMAIL = 'admin@test.local'; process.env.ADMIN_PASSWORD = 'admin-sifre-1'; process.env.SEO_ALLOW_PRIVATE = '1'; process.env.ALLOW_SIGNUP = '1';
 import http from 'node:http';
 import assert from 'node:assert/strict';
+import { startMock } from './mock-meta.mjs';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const app = require('../server/index.js');
@@ -10,10 +11,12 @@ const billing = require('../server/billing.js');
 const server = app.listen(0); const base = 'http://127.0.0.1:' + server.address().port;
 // SEO testi için küçük bir yerel site
 const site = http.createServer((q, s) => { if (q.url === '/robots.txt') return s.end('User-agent: *'); if (q.url !== '/') { s.statusCode = 404; return s.end(); } s.setHeader('content-type', 'text/html'); s.end('<html><head><title>Deneme sitesi ana sayfa başlığı</title><meta name="viewport" content="width=device-width"></head><body><h1>Merhaba</h1><img src="a.png"><a href="/x">x</a></body></html>'); }).listen(0);
-const client = () => { let cookie = ''; return async (method, path, body) => {
+const client = () => { let cookie = ''; const f = async (method, path, body) => {
   const r = await fetch(base + '/api' + path, { method, headers: { 'content-type': 'application/json', 'x-requested-with': 'panel', cookie }, body: body ? JSON.stringify(body) : undefined });
   const sc = r.headers.get('set-cookie'); if (sc) cookie = sc.split(';')[0];
-  return { status: r.status, body: await r.json() }; }; };
+  return { status: r.status, body: await r.json() }; }; f.cookie = () => cookie; return f; };
+const mock = startMock();
+const cb = async (cl, qs) => (await fetch(base + '/api/meta/callback?' + qs, { redirect: 'manual', headers: { cookie: cl.cookie() } })).headers.get('location');
 let n = 0; const ok = (name, cond) => { assert.ok(cond, name); n++; };
 try {
   const a = client(), b = client(), adm = client(), anon = client();
@@ -48,6 +51,35 @@ try {
   const ece = client(); await ece('POST', '/auth/login', { email: 'ece@a.com', password: 'gecici-sifre' });
   ok('üye aynı işletmeyi görür', (await ece('GET', '/overview')).body.campaigns.length === 7);
   ok('üye ödeme başlatamaz', (await ece('POST', '/billing/checkout', { planId: 'pro' })).status === 403);
+  // Meta bağlantısı (sahte Meta sunucusuna karşı)
+  ok('meta ayarsız', (await a('GET', '/meta/status')).body.configured === false && (await a('POST', '/meta/connect')).status === 503);
+  Object.assign(process.env, { META_APP_ID: 'app1', META_APP_SECRET: 'sir', APP_URL: 'https://ads.test', META_GRAPH_URL: mock.base(), META_DIALOG_URL: mock.base() });
+  ok('üye bağlayamaz', (await ece('POST', '/meta/connect')).status === 403);
+  const dlg = new URL((await a('POST', '/meta/connect')).body.url);
+  ok('giriş adresi', dlg.pathname === '/v27.0/dialog/oauth' && dlg.searchParams.get('client_id') === 'app1' && dlg.searchParams.get('scope') === 'ads_read' && dlg.searchParams.get('redirect_uri') === 'https://ads.test/api/meta/callback');
+  ok('uydurma state reddi', (await cb(a, 'code=iyi-kod&state=uydurma')).endsWith('meta=gecersiz'));
+  const stB = new URL((await a('POST', '/meta/connect')).body.url).searchParams.get('state');
+  ok('başka işletme state kullanamaz', (await cb(b, 'code=iyi-kod&state=' + stB)).endsWith('meta=gecersiz') && (await b('GET', '/meta/status')).body.connected === false);
+  const stC = new URL((await a('POST', '/meta/connect')).body.url).searchParams.get('state');
+  ok('kullanıcı iptali', (await cb(a, 'error=access_denied&error_reason=user_denied&state=' + stC)).endsWith('meta=iptal'));
+  ok('bağlan', (await cb(a, 'code=iyi-kod&state=' + dlg.searchParams.get('state'))).endsWith('meta=hesap'));
+  ok('state tek kullanımlık', (await cb(a, 'code=iyi-kod&state=' + dlg.searchParams.get('state'))).endsWith('meta=gecersiz'));
+  let ms = (await a('GET', '/meta/status')).body;
+  ok('bağlı, hesap seçilmedi', ms.connected && !ms.account && ms.userName === 'Ali Reklamcı' && ms.expiresAt > new Date(Date.now() + 50 * 86400000).toISOString());
+  ok('anahtar şifreli saklanıyor', !db.prepare('SELECT token_enc FROM meta_connections').get().token_enc.includes('uzun-anahtar'));
+  ok('hesap listesi', (await a('GET', '/meta/accounts')).body.accounts.length === 2 && (await a('POST', '/meta/account', { id: '999' })).status === 404);
+  ok('hesap seç + eşitle', (await a('POST', '/meta/account', { id: '111' })).body.campaigns === 2);
+  const mc = (await a('GET', '/overview')).body.campaigns.filter((c) => c.source === 'meta'), c1 = mc.find((c) => c.name === 'Satış kampanyası'), c2 = mc.find((c) => c.name === 'Form kampanyası');
+  ok('kampanya ve rakamlar', mc.length === 2 && c1.daily_budget === 250 && c1.status === 'active' && c1.spend === 220.5 && c1.revenue === 1340 && c1.conv === 10 && c1.clicks === 160 && c1.goal === 'Satış' && c2.status === 'paused' && c2.conv === 5);
+  ok('tekrar eşitleme çoğaltmaz', (await a('POST', '/meta/sync')).status === 200 && (await a('GET', '/overview')).body.campaigns.filter((c) => c.source === 'meta').length === 2 && (await a('GET', '/meta/status')).body.lastSync);
+  ok('meta kampanyası salt okunur', (await a('PATCH', '/campaigns/' + c1.id, { status: 'paused' })).status === 409 && (await a('DELETE', '/campaigns/' + c1.id)).status === 409);
+  db.prepare('DELETE FROM actions').run(); await a('POST', '/rules-run');
+  ok('kurallar meta kampanyasına dokunmaz', !db.prepare("SELECT 1 FROM actions WHERE campaign_name IN ('Satış kampanyası','Form kampanyası')").get() && (await a('GET', '/overview')).body.campaigns.find((c) => c.id === c1.id).daily_budget === 250);
+  ok('diğer işletme görmez', (await b('GET', '/overview')).body.campaigns.length === 0);
+  process.env.META_APP_SECRET = 'degisti'; const bad = await a('POST', '/meta/sync'); process.env.META_APP_SECRET = 'sir';
+  ok('hata kaydedilir', bad.status >= 400 && (await a('GET', '/meta/status')).body.lastError);
+  ok('bağlantıyı kes', (await a('DELETE', '/meta', { removeData: true })).status === 200 && !(await a('GET', '/meta/status')).body.connected && (await a('GET', '/overview')).body.campaigns.every((c) => c.source !== 'meta'));
+  db.prepare('DELETE FROM actions').run();
   // abonelik
   const co = (await a('POST', '/billing/checkout', { planId: 'pro' })).body; const tok = co.url.split('/').pop();
   ok('başkası ödeyemez', (await b('POST', '/billing/mock-pay', { token: tok, outcome: 'success' })).status === 404);
@@ -81,4 +113,4 @@ try {
   ok('demo sil', (await a('DELETE', '/demo')).status === 200 && (await a('GET', '/overview')).body.campaigns.length === 2);
   ok('çıkış', (await a('POST', '/auth/logout')).status === 200 && (await a('GET', '/auth/me')).status === 401);
   console.log(n + ' kontrol geçti');
-} finally { server.close(); site.close(); }
+} finally { server.close(); site.close(); mock.srv.close(); }

@@ -1,7 +1,7 @@
 // Tek sayfalık arayüz. Derleme adımı yok; tarayıcı bu dosyayı doğrudan çalıştırır.
 // Kullanıcıdan gelen her metin ekrana basılmadan önce esc() ile kaçışlanır.
 const app = document.getElementById('app'), toastEl = document.getElementById('toast'), modalEl = document.getElementById('modal');
-const S = { signup: false, me: null, range: 30, plat: 'Meta', tabs: {}, chat: [], draft: {}, seoSel: null };
+const S = { signup: false, pickAccount: false, me: null, range: 30, plat: 'Meta', tabs: {}, chat: [], draft: {}, seoSel: null };
 let H = [], secNo = 0;
 
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -108,14 +108,14 @@ const SCREENS = {
       box({ title: S.plat + ' kampanyaları', desc: 'Son ' + S.range + ' gün', act: ['Kampanya oluştur', () => newCampaign({ platforms: [S.plat] })], body: table(
         [['Kampanya'], ['Durum'], ['Bütçe', 1], ['Harcanan', 1], ['Gösterim', 1], ['Tıklama', 1], ['ROAS', 1], ['Gelir', 1], ['', 1]],
         c.map((q) => [esc(q.name) + `<small>${esc([q.goal, q.audience].filter(Boolean).join(' · '))}</small>`, statusTag(q), tl(q.daily_budget) + '<small>günlük</small>', tl(q.spend), n(q.impr), n(q.clicks), roas(q.revenue, q.spend) + meter(q.spend ? (q.revenue / q.spend / maxR) * 100 : 0), tl(q.revenue),
-          `<div class="rowact">${btn('Bütçe', () => budget(q), 'ghost sm')}${q.status === 'draft' ? btn('Sil', act(() => api('DELETE', '/campaigns/' + q.id), 'Taslak silindi.'), 'danger sm') : toggle(q.status === 'active', q.name + ' kampanyası açık', act(() => api('PATCH', '/campaigns/' + q.id, { status: q.status === 'active' ? 'paused' : 'active' })))}</div>`]),
+          q.source === 'meta' ? `<div class="rowact">${tag('Salt okunur', 'info')}</div>` : `<div class="rowact">${btn('Bütçe', () => budget(q), 'ghost sm')}${q.status === 'draft' ? btn('Sil', act(() => api('DELETE', '/campaigns/' + q.id), 'Taslak silindi.'), 'danger sm') : toggle(q.status === 'active', q.name + ' kampanyası açık', act(() => api('PATCH', '/campaigns/' + q.id, { status: q.status === 'active' ? 'paused' : 'active' })))}</div>`]),
         'Bu platformda kampanya yok.', 1000) });
   },
 
   async new() {
     const d = S.draft;
     return box({ title: 'Tek tıkla kampanya', desc: 'Hedefi ve bütçeyi gir, gerisini panel kursun.', body:
-      note('Reklam hesabı bağlantısı bir sonraki aşamada geliyor. O zamana kadar kampanyalar taslak olarak kaydedilir, yayına çıkmaz.', 'warn') +
+      note('Panel şimdilik reklam platformlarına yazmıyor: buradan oluşturulan kampanyalar taslak olarak kaydedilir, yayına çıkmaz.', 'warn') +
       form([
         { name: 'name', label: 'Kampanya adı', value: d.name || '', ph: 'Örn. Hafta sonu kampanyası' },
         { name: 'goal', label: 'Kampanya amacı', type: 'radio', value: 'Satış', opts: ['Satış', 'Potansiyel müşteri', 'Site trafiği', 'Mesaj'] },
@@ -138,7 +138,7 @@ const SCREENS = {
     const [flt, fltTabs] = tabs('Kural türü', ['Tüm kurallar', 'ROAS tabanlı', 'EBM tabanlı']);
     const groups = { 'Artırma': 'İyi giden kampanyalara daha fazla bütçe.', 'Azaltma': 'Verimi düşen kampanyalardan bütçe çek.', 'Kapatma': 'Para yakan kampanyaları durdur.', 'Açma': 'Toparlanan kampanyaları yeniden yayına al.' };
     return kpis([['Açık kural', onCount + ' / ' + d.limit, 'Paket limiti'], ['Bütçe artırma', n(cnt('up')), 'Son 50 işlemde'], ['Bütçe azaltma', n(cnt('down'))], ['Kapatma', n(cnt('off'))], ['Açma', n(cnt('on'))]]) +
-      note('Açık kurallar saatte bir kendiliğinden çalışır. Aynı kampanyaya 24 saatte en fazla bir işlem yapılır.', '', 'Şimdi çalıştır', act(() => api('POST', '/rules-run'), (r) => (r.done.length ? r.done.length + ' kampanyada işlem yapıldı.' : 'Kurallara uyan kampanya yok, işlem yapılmadı.'))) + fltTabs +
+      note('Açık kurallar saatte bir kendiliğinden çalışır. Aynı kampanyaya 24 saatte en fazla bir işlem yapılır. Meta\'dan okunan kampanyalar şimdilik kapsam dışı.', '', 'Şimdi çalıştır', act(() => api('POST', '/rules-run'), (r) => (r.done.length ? r.done.length + ' kampanyada işlem yapıldı.' : 'Kurallara uyan kampanya yok, işlem yapılmadı.'))) + fltTabs +
       Object.keys(groups).map((g) => { const items = d.rules.filter((r) => r.group === g && (flt === 'Tüm kurallar' || flt.startsWith(r.basis))); return items.length ? box({ title: g + ' kuralları', desc: groups[g], body: cards(items.map((r) => ({ tag: r.basis + ' tabanlı', kind: r.basis === 'ROAS' ? 'info' : 'warn', title: r.title, desc: r.desc, foot: `<b class="small">${r.enabled ? 'Açık' : 'Kapalı'}</b>` + toggle(r.enabled, 'Kural açık: ' + r.title, act(() => api('PUT', '/rules/' + r.id, { enabled: !r.enabled }))) })), 300) }) : ''; }).join('') +
       box({ title: 'İşlem geçmişi', desc: 'Sistemin yaptığı son işlemler', body: table([['Zaman'], ['Kampanya'], ['Platform'], ['Kural'], ['İşlem']], d.log.map((l) => [stamp(l.at), esc(l.campaign_name), platCell(l.platform), esc(l.rule), esc(l.action)]), 'Henüz işlem yok.') });
   },
@@ -202,8 +202,21 @@ const SCREENS = {
   },
 
   async integ() {
-    const G = [['Reklam platformları', ['Meta Ads', 'Google Ads', 'TikTok Ads']], ['Raporlama', ['Google Analytics', 'Search Console']], ['E-ticaret altyapıları', ['Shopify', 'ikas', 'Ticimax', 'ideasoft']]];
-    return note('Bağlantılar bir sonraki geliştirme aşamasında açılacak. İlk sırada Meta Ads ve Google Ads var.', 'warn') +
+    const m = await api('GET', '/meta/status'), owner = S.me.role === 'owner';
+    let body;
+    if (!m.configured) body = note('Meta uygulama bilgileri sunucuda henüz tanımlı değil. Tanımlanınca bu ekrandan bağlanabilirsin.', 'warn');
+    else if (!m.connected) body = note('Reklam hesabını bağla; kampanyaların ve rakamların panele gelsin. Panel bu aşamada yalnızca okur, Meta\'da hiçbir şeyi değiştirmez.', '', owner ? 'Meta hesabını bağla' : '', async () => { location.href = (await api('POST', '/meta/connect')).url; });
+    else if (!m.account || S.pickAccount) {
+      const a = (await api('GET', '/meta/accounts')).accounts;
+      body = (m.lastError ? note(m.lastError, 'bad') : '') + (a.length ? note('Kullanılacak reklam hesabını seç.', '') : note('Bu Meta kullanıcısının erişebildiği bir reklam hesabı yok.', 'warn')) +
+        cards(a.map((x) => ({ tag: x.active ? 'Aktif' : 'Kapalı', kind: x.active ? 'ok' : 'bad', title: x.name, desc: 'Hesap no: ' + x.id + ' · ' + x.currency, foot: owner ? btn('Bu hesabı kullan', act(async () => { const r = await api('POST', '/meta/account', { id: x.id }); S.pickAccount = false; return r; }, (r) => r.campaigns + ' kampanya çekildi.')) : '' })), 260);
+    } else body = kpis([['Reklam hesabı', m.account.name, 'No: ' + m.account.id], ['Kampanya', n(m.campaigns), 'Panele çekilen'], ['Son eşitleme', m.lastSync ? stamp(m.lastSync) : '–', 'Saatte bir yenilenir'], ['Bağlantı bitişi', day(m.expiresAt), 'Sonra yeniden bağlanılır']]) +
+      (m.lastError ? note(m.lastError, 'bad') : '') +
+      (m.account.currency && m.account.currency !== 'TRY' ? note('Bu hesabın para birimi ' + m.account.currency + '. Panel tutarları ₺ işaretiyle gösteriyor; rakamlar ' + m.account.currency + ' cinsindendir.', 'warn') : '') +
+      (m.hasDemo ? note('Örnek veri hâlâ duruyor ve gerçek rakamlarla karışıyor.', 'warn', owner ? 'Örnek veriyi sil' : '', act(() => api('DELETE', '/demo'), 'Örnek veri silindi.')) : '') +
+      `<div style="display:flex;flex-wrap:wrap;gap:8px">${btn('Şimdi eşitle', act(() => api('POST', '/meta/sync'), (r) => r.campaigns + ' kampanya eşitlendi.'))}${owner ? btn('Hesabı değiştir', () => { S.pickAccount = true; render(); }, 'ghost') + btn('Bağlantıyı kes ve Meta verisini sil', act(() => api('DELETE', '/meta', { removeData: true }), 'Meta bağlantısı kesildi.'), 'danger') : ''}</div>`;
+    const G = [['Reklam platformları', ['Google Ads', 'TikTok Ads']], ['Raporlama', ['Google Analytics', 'Search Console']], ['E-ticaret altyapıları', ['Shopify', 'ikas', 'Ticimax', 'ideasoft']]];
+    return box({ title: 'Meta Ads', desc: m.connected ? 'Bağlı kullanıcı: ' + (m.userName || '–') + ' · salt okuma' : 'Facebook ve Instagram reklamları', body }) +
       G.map((g) => box({ title: g[0], body: cards(g[1].map((s) => ({ tag: 'Sonraki aşama', kind: 'warn', title: s, desc: 'Bağlantı, servisin kendi giriş ekranından izin verilerek yapılacak; şifre paylaşılmaz.' })), 220) })).join('');
   },
 
@@ -314,7 +327,10 @@ async function payPage(token) {
 
 async function render() {
   H = []; secNo = 0;
-  const [, area, name] = location.hash.split('/');
+  const [, area, rawName] = location.hash.split('/'), [name, query] = (rawName || '').split('?');
+  // Meta'dan dönüşte adres çubuğundaki sonuç kodu bir bildirime çevrilir ve temizlenir.
+  const metaMsg = { ok: 'Meta hesabı bağlandı, kampanyalar çekildi.', hesap: 'Meta bağlandı. Şimdi kullanılacak reklam hesabını seç.', iptal: 'Meta girişi iptal edildi.', gecersiz: 'Bağlantı isteği geçersiz ya da süresi dolmuş; tekrar dene.', hata: 'Meta bağlantısı kurulamadı; tekrar dene.', ayar: 'Meta uygulama bilgileri sunucuda tanımlı değil.' }[new URLSearchParams(query || '').get('meta')];
+  if (metaMsg) { history.replaceState(null, '', '#/' + area + '/' + name); toast(metaMsg, !/bağlandı/.test(metaMsg)); }
   try { S.me = await api('GET', '/auth/me'); } catch { S.me = null; }
   const m = S.me;
   try {
