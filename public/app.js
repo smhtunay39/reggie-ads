@@ -49,8 +49,8 @@ function field(f) {
   return `<div class="field"><label for="${id}">${esc(f.label)}</label>${f.type === 'area' ? `<textarea ${attrs} rows="3">${esc(f.value || '')}</textarea>` : `<input type="${f.type || 'text'}" ${attrs} value="${esc(f.value ?? '')}"${f.type === 'number' ? ' min="0" step="any"' : ''}${f.type === 'password' ? ' minlength="8" autocomplete="' + (f.auto || 'new-password') + '"' : ''}>`}</div>`;
 }
 const form = (fields, label, handler, extra) => `<form class="f" ${on(handler)}>${fields.map(field).join('')}${extra || ''}<div><button class="btn primary">${esc(label)}</button></div></form>`;
-function modal(title, fields, label, handler) {
-  modalEl.innerHTML = `<h2>${esc(title)}</h2>` + form(fields, label, async (v) => { await handler(v); modalEl.close(); await render(); }, `<div>${btn('Vazgeç', () => modalEl.close(), 'ghost sm')}</div>`);
+function modal(title, fields, label, handler, intro) {
+  modalEl.innerHTML = `<h2>${esc(title)}</h2>${intro ? `<p class="muted" style="margin:0 0 18px">${esc(intro)}</p>` : ''}` + form(fields, label, async (v) => { await handler(v); modalEl.close(); await render(); }, `<div>${btn('Vazgeç', () => modalEl.close(), 'ghost sm')}</div>`);
   modalEl.showModal();
 }
 function chart(title, daily, key, fmt) {
@@ -100,15 +100,21 @@ const SCREENS = {
   },
 
   async ads() {
-    const all = (await api('GET', '/overview?' + rangeQ())).campaigns, c = all.filter((q) => q.platform === S.plat);
+    const ov = await api('GET', '/overview?' + rangeQ()), c = ov.campaigns.filter((q) => q.platform === S.plat);
     const sp = sum(c, 'spend'), rev = sum(c, 'revenue'), clicks = sum(c, 'clicks'), maxR = Math.max(1, ...c.filter((q) => q.spend).map((q) => q.revenue / q.spend));
-    const budget = (q) => modal('Günlük bütçe: ' + q.name, [{ name: 'daily_budget', label: 'Günlük bütçe (₺)', type: 'number', value: q.daily_budget }], 'Kaydet', (v) => api('PATCH', '/campaigns/' + q.id, { daily_budget: Number(v.daily_budget) }));
+    const isMeta = (q) => q.source === 'meta';
+    const budget = (q) => modal('Günlük bütçe: ' + q.name, [{ name: 'daily_budget', label: 'Günlük bütçe (₺)', type: 'number', value: q.daily_budget }], 'Kaydet', (v) => api('PATCH', '/campaigns/' + q.id, { daily_budget: Number(v.daily_budget) }), isMeta(q) ? 'Bu değişiklik Meta\'da hemen uygulanır.' : '');
+    // Meta kampanyasında aç/kapa gerçek harcamayı etkilediği için onay istenir.
+    const flip = (q) => { const next = q.status === 'active' ? 'paused' : 'active', go = () => api('PATCH', '/campaigns/' + q.id, { status: next });
+      return isMeta(q) ? () => modal(next === 'active' ? 'Kampanyayı yayına al' : 'Kampanyayı durdur', [], next === 'active' ? 'Yayına al' : 'Durdur', go, '"' + q.name + '" Meta\'da ' + (next === 'active' ? 'yayına alınacak ve harcama başlayacak.' : 'durdurulacak.')) : act(go); };
+    const actions = (q) => (isMeta(q) && !ov.metaWrite ? tag('Salt okunur', 'info')
+      : (isMeta(q) && !(q.daily_budget > 0) ? '' : btn('Bütçe', () => budget(q), 'ghost sm')) + (q.status === 'draft' ? btn('Sil', act(() => api('DELETE', '/campaigns/' + q.id), 'Taslak silindi.'), 'danger sm') : toggle(q.status === 'active', q.name + ' kampanyası açık', flip(q))));
     return seg('Platform', ['Meta', 'Google'], S.plat, (o) => { S.plat = o; render(); }, ['TikTok']) +
       kpis([['Harcanan', tl(sp)], ['Dönüşüm değeri', tl(rev)], ['ROAS', roas(rev, sp)], ['Tıklama', n(clicks)], ['TBM', clicks ? (sp / clicks).toFixed(2).replace('.', ',') + ' ₺' : '–', 'Tıklama başı maliyet']]) +
       box({ title: S.plat + ' kampanyaları', desc: 'Son ' + S.range + ' gün', act: ['Kampanya oluştur', () => newCampaign({ platforms: [S.plat] })], body: table(
         [['Kampanya'], ['Durum'], ['Bütçe', 1], ['Harcanan', 1], ['Gösterim', 1], ['Tıklama', 1], ['ROAS', 1], ['Gelir', 1], ['', 1]],
         c.map((q) => [esc(q.name) + `<small>${esc([q.goal, q.audience].filter(Boolean).join(' · '))}</small>`, statusTag(q), tl(q.daily_budget) + '<small>günlük</small>', tl(q.spend), n(q.impr), n(q.clicks), roas(q.revenue, q.spend) + meter(q.spend ? (q.revenue / q.spend / maxR) * 100 : 0), tl(q.revenue),
-          q.source === 'meta' ? `<div class="rowact">${tag('Salt okunur', 'info')}</div>` : `<div class="rowact">${btn('Bütçe', () => budget(q), 'ghost sm')}${q.status === 'draft' ? btn('Sil', act(() => api('DELETE', '/campaigns/' + q.id), 'Taslak silindi.'), 'danger sm') : toggle(q.status === 'active', q.name + ' kampanyası açık', act(() => api('PATCH', '/campaigns/' + q.id, { status: q.status === 'active' ? 'paused' : 'active' })))}</div>`]),
+          `<div class="rowact">${actions(q)}</div>`]),
         'Bu platformda kampanya yok.', 1000) });
   },
 
@@ -134,11 +140,21 @@ const SCREENS = {
   },
 
   async opt() {
-    const d = await api('GET', '/rules'), onCount = d.rules.filter((r) => r.enabled).length, cnt = (k) => d.log.filter((l) => l.kind === k).length;
+    const d = await api('GET', '/rules'), m = await api('GET', '/meta/status'), owner = S.me.role === 'owner', onCount = d.rules.filter((r) => r.enabled).length, cnt = (k) => d.log.filter((l) => l.kind === k).length;
     const [flt, fltTabs] = tabs('Kural türü', ['Tüm kurallar', 'ROAS tabanlı', 'EBM tabanlı']);
+    // Meta kampanyaları için kural modu: gerçek paraya dokunduğu için ayrı ve varsayılan olarak kapalı.
+    const MODE = { off: 'Kapalı', dry: 'Öneri', live: 'Canlı' }, modeDesc = { off: 'Kurallar Meta kampanyalarına dokunmuyor.', dry: 'Kurallar ne yapacağını işlem geçmişine "Öneri" olarak yazıyor, Meta\'da hiçbir şey değişmiyor.', live: 'Kurallar Meta\'da kampanya bütçesini değiştiriyor, kampanya durdurup açıyor.' };
+    const setMode = (mode, cap) => api('PUT', '/meta/rules', { mode, budgetCap: cap === undefined ? m.budgetCap : cap });
+    const pickMode = (label) => { const mode = Object.keys(MODE).find((k) => MODE[k] === label);
+      if (mode === 'live') modal('Canlı moda geç', [], 'Canlı modu aç', () => setMode('live'), 'Açık kurallar Meta\'daki gerçek kampanyaların bütçesini değiştirecek, kampanya durdurup açacak. Önce "Öneri" modunda birkaç gün sonuçlara bakman önerilir.');
+      else act(() => setMode(mode))(); };
+    const metaBox = m.connected && m.account ? box({ title: 'Meta kampanyalarında kurallar', desc: modeDesc[m.rulesMode], body:
+      (owner ? seg('Meta kural modu', Object.values(MODE), MODE[m.rulesMode], pickMode) : `<div>${tag(MODE[m.rulesMode], 'info')}</div>`) +
+      (m.canWrite ? '' : note('Canlı mod için Meta bağlantısında yönetme izni gerekir (Entegrasyon ekranı).', 'warn')) +
+      (owner ? form([{ name: 'cap', label: 'Kampanya başına günlük bütçe tavanı (₺, boş bırakılırsa tavan yok)', type: 'number', value: m.budgetCap ?? '', required: false, ph: 'Örn. 500' }], 'Tavanı kaydet', act((v) => setMode(m.rulesMode, v.cap === '' ? null : Number(v.cap)), 'Bütçe tavanı kaydedildi.')) : '') }) : '';
     const groups = { 'Artırma': 'İyi giden kampanyalara daha fazla bütçe.', 'Azaltma': 'Verimi düşen kampanyalardan bütçe çek.', 'Kapatma': 'Para yakan kampanyaları durdur.', 'Açma': 'Toparlanan kampanyaları yeniden yayına al.' };
     return kpis([['Açık kural', onCount + ' / ' + d.limit, 'Paket limiti'], ['Bütçe artırma', n(cnt('up')), 'Son 50 işlemde'], ['Bütçe azaltma', n(cnt('down'))], ['Kapatma', n(cnt('off'))], ['Açma', n(cnt('on'))]]) +
-      note('Açık kurallar saatte bir kendiliğinden çalışır. Aynı kampanyaya 24 saatte en fazla bir işlem yapılır. Meta\'dan okunan kampanyalar şimdilik kapsam dışı.', '', 'Şimdi çalıştır', act(() => api('POST', '/rules-run'), (r) => (r.done.length ? r.done.length + ' kampanyada işlem yapıldı.' : 'Kurallara uyan kampanya yok, işlem yapılmadı.'))) + fltTabs +
+      note('Açık kurallar saatte bir kendiliğinden çalışır. Aynı kampanyaya 24 saatte en fazla bir işlem, bütçesine 72 saatte en fazla bir değişiklik yapılır.', '', 'Şimdi çalıştır', act(() => api('POST', '/rules-run'), (r) => (r.done.length ? r.done.length + ' kampanyada işlem yapıldı.' : 'Kurallara uyan kampanya yok, işlem yapılmadı.'))) + metaBox + fltTabs +
       Object.keys(groups).map((g) => { const items = d.rules.filter((r) => r.group === g && (flt === 'Tüm kurallar' || flt.startsWith(r.basis))); return items.length ? box({ title: g + ' kuralları', desc: groups[g], body: cards(items.map((r) => ({ tag: r.basis + ' tabanlı', kind: r.basis === 'ROAS' ? 'info' : 'warn', title: r.title, desc: r.desc, foot: `<b class="small">${r.enabled ? 'Açık' : 'Kapalı'}</b>` + toggle(r.enabled, 'Kural açık: ' + r.title, act(() => api('PUT', '/rules/' + r.id, { enabled: !r.enabled }))) })), 300) }) : ''; }).join('') +
       box({ title: 'İşlem geçmişi', desc: 'Sistemin yaptığı son işlemler', body: table([['Zaman'], ['Kampanya'], ['Platform'], ['Kural'], ['İşlem']], d.log.map((l) => [stamp(l.at), esc(l.campaign_name), platCell(l.platform), esc(l.rule), esc(l.action)]), 'Henüz işlem yok.') });
   },
@@ -205,7 +221,7 @@ const SCREENS = {
     const m = await api('GET', '/meta/status'), owner = S.me.role === 'owner';
     let body;
     if (!m.configured) body = note('Meta uygulama bilgileri sunucuda henüz tanımlı değil. Tanımlanınca bu ekrandan bağlanabilirsin.', 'warn');
-    else if (!m.connected) body = note('Reklam hesabını bağla; kampanyaların ve rakamların panele gelsin. Panel bu aşamada yalnızca okur, Meta\'da hiçbir şeyi değiştirmez.', '', owner ? 'Meta hesabını bağla' : '', async () => { location.href = (await api('POST', '/meta/connect')).url; });
+    else if (!m.connected) body = note('Reklam hesabını bağla; kampanyaların ve rakamların panele gelsin. Meta izin ekranında okuma ve yönetme izni istenir.', '', owner ? 'Meta hesabını bağla' : '', async () => { location.href = (await api('POST', '/meta/connect')).url; });
     else if (!m.account || S.pickAccount) {
       const a = (await api('GET', '/meta/accounts')).accounts;
       body = (m.lastError ? note(m.lastError, 'bad') : '') + (a.length ? note('Kullanılacak reklam hesabını seç.', '') : note('Bu Meta kullanıcısının erişebildiği bir reklam hesabı yok.', 'warn')) +
@@ -216,7 +232,8 @@ const SCREENS = {
       (m.hasDemo ? note('Örnek veri hâlâ duruyor ve gerçek rakamlarla karışıyor.', 'warn', owner ? 'Örnek veriyi sil' : '', act(() => api('DELETE', '/demo'), 'Örnek veri silindi.')) : '') +
       `<div style="display:flex;flex-wrap:wrap;gap:8px">${btn('Şimdi eşitle', act(() => api('POST', '/meta/sync'), (r) => r.campaigns + ' kampanya eşitlendi.'))}${owner ? btn('Hesabı değiştir', () => { S.pickAccount = true; render(); }, 'ghost') + btn('Bağlantıyı kes ve Meta verisini sil', act(() => api('DELETE', '/meta', { removeData: true }), 'Meta bağlantısı kesildi.'), 'danger') : ''}</div>`;
     const G = [['Reklam platformları', ['Google Ads', 'TikTok Ads']], ['Raporlama', ['Google Analytics', 'Search Console']], ['E-ticaret altyapıları', ['Shopify', 'ikas', 'Ticimax', 'ideasoft']]];
-    return box({ title: 'Meta Ads', desc: m.connected ? 'Bağlı kullanıcı: ' + (m.userName || '–') + ' · salt okuma' : 'Facebook ve Instagram reklamları', body }) +
+    if (m.connected && m.account && !m.canWrite) body = note('Panel şu an yalnızca okuyabiliyor. Kampanya açma/kapama, bütçe değiştirme ve otomatik kurallar için yönetme izni gerekir.', 'warn', owner ? 'Yönetme izni ver' : '', async () => { location.href = (await api('POST', '/meta/connect')).url; }) + body;
+    return box({ title: 'Meta Ads', desc: m.connected ? 'Bağlı kullanıcı: ' + (m.userName || '–') + ' · ' + (m.canWrite ? 'okuma ve yönetme' : 'salt okuma') : 'Facebook ve Instagram reklamları', body }) +
       G.map((g) => box({ title: g[0], body: cards(g[1].map((s) => ({ tag: 'Sonraki aşama', kind: 'warn', title: s, desc: 'Bağlantı, servisin kendi giriş ekranından izin verilerek yapılacak; şifre paylaşılmaz.' })), 220) })).join('');
   },
 

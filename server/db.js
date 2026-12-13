@@ -81,6 +81,10 @@ CREATE INDEX IF NOT EXISTS idx_actions_biz ON actions(business_id, at);
 
 // Sonradan eklenen sütunlar: var olan veritabanları açılışta güncellenir.
 if (!db.prepare('PRAGMA table_info(campaigns)').all().some((c) => c.name === 'external_id')) db.exec('ALTER TABLE campaigns ADD COLUMN external_id TEXT');
+const addColumn = (table, name, def) => { if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${def}`); };
+addColumn('meta_connections', 'scopes', 'TEXT');
+addColumn('meta_connections', 'rules_mode', "TEXT NOT NULL DEFAULT 'off'");
+addColumn('meta_connections', 'budget_cap', 'REAL');
 db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_campaigns_ext ON campaigns(business_id, source, external_id) WHERE external_id IS NOT NULL');
 
 const now = () => new Date().toISOString();

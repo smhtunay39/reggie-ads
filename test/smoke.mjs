@@ -56,7 +56,7 @@ try {
   Object.assign(process.env, { META_APP_ID: 'app1', META_APP_SECRET: 'sir', APP_URL: 'https://ads.test', META_GRAPH_URL: mock.base(), META_DIALOG_URL: mock.base() });
   ok('üye bağlayamaz', (await ece('POST', '/meta/connect')).status === 403);
   const dlg = new URL((await a('POST', '/meta/connect')).body.url);
-  ok('giriş adresi', dlg.pathname === '/v27.0/dialog/oauth' && dlg.searchParams.get('client_id') === 'app1' && dlg.searchParams.get('scope') === 'ads_read' && dlg.searchParams.get('redirect_uri') === 'https://ads.test/api/meta/callback');
+  ok('giriş adresi', dlg.pathname === '/v27.0/dialog/oauth' && dlg.searchParams.get('client_id') === 'app1' && dlg.searchParams.get('scope') === 'ads_read,ads_management' && dlg.searchParams.get('redirect_uri') === 'https://ads.test/api/meta/callback');
   ok('uydurma state reddi', (await cb(a, 'code=iyi-kod&state=uydurma')).endsWith('meta=gecersiz'));
   const stB = new URL((await a('POST', '/meta/connect')).body.url).searchParams.get('state');
   ok('başka işletme state kullanamaz', (await cb(b, 'code=iyi-kod&state=' + stB)).endsWith('meta=gecersiz') && (await b('GET', '/meta/status')).body.connected === false);
@@ -76,6 +76,49 @@ try {
   db.prepare('DELETE FROM actions').run(); await a('POST', '/rules-run');
   ok('kurallar meta kampanyasına dokunmaz', !db.prepare("SELECT 1 FROM actions WHERE campaign_name IN ('Satış kampanyası','Form kampanyası')").get() && (await a('GET', '/overview')).body.campaigns.find((c) => c.id === c1.id).daily_budget === 250);
   ok('diğer işletme görmez', (await b('GET', '/overview')).body.campaigns.length === 0);
+  // --- Meta'ya yazma ---
+  const metaCamp = async (name) => (await a('GET', '/overview')).body.campaigns.find((c) => c.name === name);
+  const clearMetaActions = () => db.prepare("DELETE FROM actions WHERE campaign_name IN ('Satış kampanyası','Form kampanyası')").run();
+  const reconnect = async () => cb(a, 'code=iyi-kod&state=' + new URL((await a('POST', '/meta/connect')).body.url).searchParams.get('state'));
+  ok('yönetme izni yok', (await a('GET', '/meta/status')).body.canWrite === false && (await a('PUT', '/meta/rules', { mode: 'live' })).status === 409 && (await a('GET', '/overview')).body.metaWrite === false);
+  ok('öneri modu açılır', (await a('PUT', '/meta/rules', { mode: 'dry' })).status === 200 && (await a('GET', '/meta/status')).body.rulesMode === 'dry');
+  clearMetaActions(); const dry = (await a('POST', '/rules-run')).body.done.filter((d) => d.campaign === 'Satış kampanyası');
+  ok('öneri: yazmaz, sadece kaydeder', dry.length === 1 && dry[0].kind === 'dry' && /Öneri/.test(dry[0].action) && mock.writes.length === 0 && (await metaCamp('Satış kampanyası')).daily_budget === 250);
+  mock.state.perms = ['ads_read', 'ads_management'];
+  ok('yönetme izniyle yeniden bağlan', (await reconnect()).endsWith('meta=ok'));
+  ms = (await a('GET', '/meta/status')).body;
+  ok('izin kaydedildi, hesap korundu', ms.canWrite === true && ms.account.id === '111' && (await a('GET', '/overview')).body.metaWrite === true);
+  ok('elle duraklat', (await a('PATCH', '/campaigns/' + c1.id, { status: 'paused' })).status === 200 && mock.state.campaigns.c1.effective_status === 'PAUSED' && (await metaCamp('Satış kampanyası')).status === 'paused');
+  ok('elle aç', (await a('PATCH', '/campaigns/' + c1.id, { status: 'active' })).status === 200 && mock.state.campaigns.c1.effective_status === 'ACTIVE');
+  ok('elle bütçe (kuruş olarak gider)', (await a('PATCH', '/campaigns/' + c1.id, { daily_budget: 300 })).status === 200 && mock.state.campaigns.c1.daily_budget === '30000' && (await metaCamp('Satış kampanyası')).daily_budget === 300);
+  ok('reklam seti bütçeli kampanya', (await a('PATCH', '/campaigns/' + c2.id, { daily_budget: 100 })).status === 409);
+  ok('başka işletme yazamaz', (await b('PATCH', '/campaigns/' + c1.id, { status: 'paused' })).status === 404);
+  mock.state.fail = true; const refused = await a('PATCH', '/campaigns/' + c1.id, { daily_budget: 1 }); mock.state.fail = false;
+  ok('Meta reddederse panel değişmez', refused.status === 502 && /en düşük/.test(refused.body.error) && (await metaCamp('Satış kampanyası')).daily_budget === 300);
+  await a('PATCH', '/campaigns/' + c1.id, { daily_budget: 250 });
+  // canlı kurallar
+  ok('canlı mod + tavan', (await a('PUT', '/meta/rules', { mode: 'live', budgetCap: 280 })).status === 200);
+  clearMetaActions(); let w0 = mock.writes.length; let live = (await a('POST', '/rules-run')).body.done.filter((d) => d.campaign === 'Satış kampanyası');
+  ok('canlı: tavana kadar artırır ve Meta\'ya yazar', live.length === 1 && live[0].kind === 'up' && mock.writes.length === w0 + 1 && mock.state.campaigns.c1.daily_budget === '28000' && (await metaCamp('Satış kampanyası')).daily_budget === 280);
+  w0 = mock.writes.length; await a('POST', '/rules-run');
+  ok('bekleme süresi Meta için de geçerli', mock.writes.length === w0);
+  db.prepare("UPDATE actions SET at = ? WHERE campaign_name = 'Satış kampanyası'").run(new Date(Date.now() - 30 * 3600000).toISOString()); await a('POST', '/rules-run');
+  ok('bütçeye 72 saatte bir dokunulur', mock.writes.length === w0);
+  clearMetaActions(); await a('POST', '/rules-run');
+  ok('tavandaki bütçe artırılmaz', mock.writes.length === w0 && (await metaCamp('Satış kampanyası')).daily_budget === 280);
+  // yeniden açma yalnızca kuralın kapattığı kampanya için
+  await a('PUT', '/rules/a2', { enabled: false }); ok('o1 açılır', (await a('PUT', '/rules/o1', { enabled: true })).status === 200);
+  await a('PATCH', '/campaigns/' + c1.id, { status: 'paused' }); clearMetaActions(); w0 = mock.writes.length; await a('POST', '/rules-run');
+  ok('elle kapatılan kampanya kuralla açılmaz', mock.writes.length === w0 && mock.state.campaigns.c1.effective_status === 'PAUSED');
+  db.prepare("INSERT INTO actions (business_id, at, campaign_id, campaign_name, platform, rule_id, rule, action, kind) VALUES ((SELECT business_id FROM campaigns WHERE id = ?), ?, ?, 'Satış kampanyası', 'Meta', 'k1', 'Zarar edenler', 'Kampanya durduruldu', 'off')").run(c1.id, new Date(Date.now() - 48 * 3600000).toISOString(), c1.id);
+  await a('POST', '/rules-run');
+  ok('kuralın kapattığı kampanya kuralla açılır', mock.state.campaigns.c1.effective_status === 'ACTIVE' && (await metaCamp('Satış kampanyası')).status === 'active');
+  // canlı modda Meta hatası
+  await a('PUT', '/meta/rules', { mode: 'live' }); clearMetaActions(); mock.state.fail = true; live = (await a('POST', '/rules-run')).body.done.filter((d) => d.campaign === 'Satış kampanyası'); mock.state.fail = false;
+  ok('canlı hata: kayda geçer, panel değişmez', live.length === 1 && live[0].kind === 'error' && (await metaCamp('Satış kampanyası')).daily_budget === 280);
+  mock.state.perms = ['ads_read']; await reconnect();
+  ok('izin geri alınınca canlı mod kapanır', (await a('GET', '/meta/status')).body.canWrite === false && (await a('GET', '/meta/status')).body.rulesMode === 'dry');
+  await a('PUT', '/rules/o1', { enabled: false }); await a('PUT', '/rules/a2', { enabled: true });
   process.env.META_APP_SECRET = 'degisti'; const bad = await a('POST', '/meta/sync'); process.env.META_APP_SECRET = 'sir';
   ok('hata kaydedilir', bad.status >= 400 && (await a('GET', '/meta/status')).body.lastError);
   ok('bağlantıyı kes', (await a('DELETE', '/meta', { removeData: true })).status === 200 && !(await a('GET', '/meta/status')).body.connected && (await a('GET', '/overview')).body.campaigns.every((c) => c.source !== 'meta'));

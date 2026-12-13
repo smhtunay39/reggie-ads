@@ -4,9 +4,15 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 
 export function startMock({ secret = 'sir', port = 0 } = {}) {
-  const hits = [];
-  const srv = http.createServer((q, s) => {
-    const u = new URL(q.url, 'http://x'), p = u.pathname, g = (k) => u.searchParams.get(k); hits.push(p);
+  const hits = [], writes = [];
+  // Testlerin değiştirebildiği durum: verilen izinler, yazma hatası, kampanyaların o anki hali.
+  const state = { perms: ['ads_read'], fail: false, campaigns: {
+    c1: { name: 'Satış kampanyası', objective: 'OUTCOME_SALES', effective_status: 'ACTIVE', daily_budget: '25000' },
+    c2: { name: 'Form kampanyası', objective: 'OUTCOME_LEADS', effective_status: 'PAUSED' } } };
+  const srv = http.createServer(async (q, s) => {
+    const u = new URL(q.url, 'http://x'), p = u.pathname; hits.push(p);
+    let raw = ''; if (q.method === 'POST') for await (const ch of q) raw += ch;
+    const form = new URLSearchParams(raw), g = (k) => (form.has(k) ? form.get(k) : u.searchParams.get(k));
     const j = (o, c = 200) => { s.statusCode = c; s.setHeader('content-type', 'application/json'); s.end(JSON.stringify(o)); };
     const base = 'http://127.0.0.1:' + srv.address().port;
     // Giriş penceresi: kullanıcı izin vermiş gibi hemen geri yönlendirir.
@@ -19,10 +25,20 @@ export function startMock({ secret = 'sir', port = 0 } = {}) {
     const proof = crypto.createHmac('sha256', secret).update('uzun-anahtar').digest('hex');
     if (g('access_token') !== 'uzun-anahtar' || g('appsecret_proof') !== proof) return j({ error: { message: 'Invalid OAuth access token', code: 190 } }, 400);
     if (p === '/v27.0/me') return j({ name: 'Ali Reklamcı', id: '1' });
+    if (p === '/v27.0/me/permissions') return j({ data: state.perms.map((x) => ({ permission: x, status: 'granted' })).concat([{ permission: 'email', status: 'declined' }]) });
+    // Kampanya güncelleme: POST /{kampanya-id}
+    const cid = p.replace('/v27.0/', '');
+    if (q.method === 'POST' && state.campaigns[cid]) {
+      if (!state.perms.includes('ads_management')) return j({ error: { message: '(#200) Requires ads_management permission', code: 200 } }, 403);
+      if (state.fail) return j({ error: { message: 'Invalid parameter', error_user_msg: 'Bütçe izin verilen en düşük tutarın altında.', code: 100 } }, 400);
+      const w = { id: cid }; if (form.get('status')) { state.campaigns[cid].effective_status = form.get('status'); w.status = form.get('status'); }
+      if (form.get('daily_budget')) { state.campaigns[cid].daily_budget = form.get('daily_budget'); w.daily_budget = form.get('daily_budget'); }
+      writes.push(w); return j({ success: true });
+    }
     if (p === '/v27.0/me/adaccounts') return j({ data: [{ account_id: '111', name: 'Kafe Hesabı', currency: 'TRY', account_status: 1 }, { account_id: '222', name: 'İkinci Hesap', currency: 'USD', account_status: 1 }] });
     if (p === '/v27.0/act_111/campaigns') {
       if (g('after') === '2') return j({ data: [{ id: 'c3', name: 'Arşivlenmiş', objective: 'OUTCOME_SALES', effective_status: 'ARCHIVED' }] });
-      return j({ data: [{ id: 'c1', name: 'Satış kampanyası', objective: 'OUTCOME_SALES', effective_status: 'ACTIVE', daily_budget: '25000' }, { id: 'c2', name: 'Form kampanyası', objective: 'OUTCOME_LEADS', effective_status: 'PAUSED' }],
+      return j({ data: Object.entries(state.campaigns).map(([id, c]) => ({ id, ...c })),
         paging: { next: `${base}/v27.0/act_111/campaigns?after=2&access_token=uzun-anahtar&appsecret_proof=${proof}` } });
     }
     if (p === '/v27.0/act_111/insights') {
@@ -35,7 +51,7 @@ export function startMock({ secret = 'sir', port = 0 } = {}) {
     if (p === '/v27.0/act_222/campaigns' || p === '/v27.0/act_222/insights') return j({ data: [] });
     j({ error: { message: 'Bilinmeyen yol: ' + p } }, 404);
   }).listen(port);
-  return { srv, hits, base: () => 'http://127.0.0.1:' + srv.address().port };
+  return { srv, hits, writes, state, base: () => 'http://127.0.0.1:' + srv.address().port };
 }
 
-if (process.argv[1] && process.argv[1].endsWith('mock-meta.mjs')) { const m = startMock({ port: Number(process.argv[2]) || 4999 }); m.srv.on('listening', () => console.log('sahte Meta: ' + m.base())); }
+if (process.argv[1] && process.argv[1].endsWith('mock-meta.mjs')) { const m = startMock({ port: Number(process.argv[2]) || 4999 }); if (process.env.MOCK_PERMS) m.state.perms = process.env.MOCK_PERMS.split(','); m.srv.on('listening', () => console.log('sahte Meta: ' + m.base())); }

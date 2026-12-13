@@ -7,6 +7,8 @@ const billing = require('./billing');
 const rules = require('./rules');
 const seo = require('./seo');
 const demo = require('./demo');
+const meta = require('./meta');
+const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
 const r = express.Router();
 r.use(requireBusiness);
@@ -35,6 +37,7 @@ r.get('/overview', (req, res) => {
     rulesOn: db.prepare('SELECT COUNT(*) n FROM rules WHERE business_id = ? AND enabled = 1').get(bid(req)).n,
     products: db.prepare('SELECT COUNT(*) n FROM products WHERE business_id = ?').get(bid(req)).n,
     hasDemo: !!db.prepare("SELECT 1 FROM campaigns WHERE business_id = ? AND source = 'demo' LIMIT 1").get(bid(req)),
+    metaWrite: meta.canWrite(bid(req)),
   });
 });
 
@@ -53,22 +56,26 @@ r.post('/campaigns', write, (req, res) => {
   res.json({ ok: true, created: platforms.length });
 });
 
-const READONLY = 'Meta kampanyaları şimdilik salt okunur. Açma, kapama ve bütçe değişikliği bir sonraki aşamada gelecek.';
-r.patch('/campaigns/:id', write, (req, res) => {
-  const c = own(req);
-  if (c.source === 'meta') fail(409, READONLY);
+// Durum ve bütçe değişikliği. Meta kampanyasında değişiklik önce Meta'ya yazılır; Meta reddederse panel de değişmez.
+r.patch('/campaigns/:id', write, wrap(async (req, res) => {
+  const c = own(req), change = {};
   if (req.body.status !== undefined) {
     if (!['active', 'paused'].includes(req.body.status)) fail(400, 'Geçersiz durum.');
-    if (c.status === 'draft') fail(409, 'Taslak kampanya, reklam hesabı bağlandığında yayınlanabilir.');
-    db.prepare('UPDATE campaigns SET status = ? WHERE id = ?').run(req.body.status, c.id);
+    if (c.status === 'draft') fail(409, 'Taslak kampanya yayınlanamaz; panelden kampanya yayınlama henüz yok.');
+    change.status = req.body.status;
   }
   if (req.body.daily_budget !== undefined) {
     const b = Number(req.body.daily_budget);
     if (!(b > 0) || b > 1000000) fail(400, 'Geçersiz bütçe.');
-    db.prepare('UPDATE campaigns SET daily_budget = ? WHERE id = ?').run(b, c.id);
+    change.daily_budget = b;
   }
+  if (c.source === 'meta') for (const k of Object.keys(change)) await meta.apply(bid(req), c, { [k]: change[k] });
+  if (change.status) db.prepare('UPDATE campaigns SET status = ? WHERE id = ?').run(change.status, c.id);
+  if (change.daily_budget !== undefined) db.prepare('UPDATE campaigns SET daily_budget = ? WHERE id = ?').run(change.daily_budget, c.id);
+  if (Object.keys(change).length) audit(req.user.id, bid(req), c.source === 'meta' ? 'meta_kampanya_degistir' : 'kampanya_degistir',
+    c.name + ': ' + [change.status && 'durum ' + c.status + ' → ' + change.status, change.daily_budget !== undefined && 'bütçe ' + c.daily_budget + ' → ' + change.daily_budget].filter(Boolean).join(', '));
   res.json({ ok: true });
-});
+}));
 
 r.post('/campaigns/:id/duplicate', write, (req, res) => {
   const c = own(req);
@@ -77,7 +84,7 @@ r.post('/campaigns/:id/duplicate', write, (req, res) => {
   res.json({ ok: true });
 });
 
-r.delete('/campaigns/:id', write, (req, res) => { const c = own(req); if (c.source === 'meta') fail(409, READONLY); db.prepare('DELETE FROM campaigns WHERE id = ?').run(c.id); res.json({ ok: true }); });
+r.delete('/campaigns/:id', write, (req, res) => { const c = own(req); if (c.source === 'meta') fail(409, 'Meta kampanyaları panelden silinemez; Meta Reklam Yöneticisi\'nden silebilirsin.'); db.prepare('DELETE FROM campaigns WHERE id = ?').run(c.id); res.json({ ok: true }); });
 
 // ---- Otomatik kurallar ----
 r.get('/rules', (req, res) => {
@@ -98,7 +105,7 @@ function setRule(req, id, enabled) {
   db.prepare('INSERT INTO rules (business_id, rule_id, enabled) VALUES (?,?,?) ON CONFLICT(business_id, rule_id) DO UPDATE SET enabled = excluded.enabled').run(bid(req), id, enabled ? 1 : 0);
 }
 r.put('/rules/:id', write, (req, res) => { setRule(req, req.params.id, !!req.body.enabled); res.json({ ok: true }); });
-r.post('/rules-run', write, (req, res) => res.json({ done: rules.run(bid(req)) }));
+r.post('/rules-run', write, wrap(async (req, res) => res.json({ done: await rules.run(bid(req), meta) })));
 
 // ---- Raporlar ----
 r.get('/reports', (req, res) => {

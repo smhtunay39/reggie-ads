@@ -1,5 +1,5 @@
-// Meta (Facebook/Instagram) reklam hesabı bağlantısı. Bu aşama yalnızca OKUR: kampanyaları ve günlük
-// rakamları panele çeker, Meta tarafında hiçbir şeyi değiştirmez.
+// Meta (Facebook/Instagram) reklam hesabı bağlantısı: kampanyaları ve günlük rakamları panele çeker;
+// yönetme izni (ads_management) verilmişse kampanya açma/kapama ve günlük bütçe değişikliğini Meta'ya yazar.
 const crypto = require('crypto');
 const express = require('express');
 const { db, tx, now, addDays, token: randomToken, audit } = require('./db');
@@ -11,7 +11,7 @@ const DIALOG = () => (process.env.META_DIALOG_URL || 'https://www.facebook.com')
 const cfg = () => ({ id: process.env.META_APP_ID || '', secret: process.env.META_APP_SECRET || '', base: (process.env.APP_URL || '').replace(/\/$/, '') });
 const configured = () => { const c = cfg(); return !!(c.id && c.secret && c.base); };
 const redirectUri = () => cfg().base + '/api/meta/callback';
-const SCOPE = 'ads_read';
+const SCOPE = 'ads_read,ads_management';
 const DAYS = 30;
 
 // Erişim anahtarı veritabanında şifreli saklanır (AES-256-GCM). Anahtar TOKEN_KEY'den, yoksa uygulama sırrından türetilir.
@@ -45,6 +45,16 @@ function graph(path, params, accessToken) {
   if (accessToken) { q.set('access_token', accessToken); q.set('appsecret_proof', crypto.createHmac('sha256', cfg().secret).update(accessToken).digest('hex')); }
   return call(GRAPH() + path + '?' + q);
 }
+// Yazma çağrısı: parametreler gövdede gider. Meta başarıda {"success": true} döner.
+async function graphPost(path, params, accessToken) {
+  const body = new URLSearchParams(params);
+  body.set('access_token', accessToken); body.set('appsecret_proof', crypto.createHmac('sha256', cfg().secret).update(accessToken).digest('hex'));
+  let res;
+  try { res = await fetch(GRAPH() + path, { method: 'POST', body, signal: AbortSignal.timeout(25000) }); } catch { throw new MetaError('Meta sunucusuna ulaşılamadı.'); }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.error || data.success === false) throw new MetaError('Meta hatası: ' + ((data.error && (data.error.error_user_msg || data.error.message)) || res.status), data.error && data.error.code);
+  return data;
+}
 // Sayfalı listeleri sonuna kadar okur (en fazla 50 sayfa).
 async function graphAll(path, params, accessToken) {
   const out = []; let page = await graph(path, params, accessToken);
@@ -57,6 +67,29 @@ async function graphAll(path, params, accessToken) {
 }
 
 const conn = (bid) => db.prepare('SELECT * FROM meta_connections WHERE business_id = ?').get(bid);
+const canWrite = (c) => !!c && String(c.scopes || '').split(',').includes('ads_management');
+const NO_WRITE = 'Meta bağlantısında yönetme izni yok. Entegrasyon ekranından "Yönetme izni ver" ile yeniden bağlan.';
+
+// Kural motorunun Meta kampanyaları için kullanacağı ayarlar. İzin yoksa canlı mod öneri moduna düşer.
+function ruleOptions(bid) {
+  const c = conn(bid);
+  if (!c || !c.account_id) return { mode: 'off', cap: 0 };
+  return { mode: c.rules_mode === 'live' && !canWrite(c) ? 'dry' : c.rules_mode || 'off', cap: c.budget_cap || 0 };
+}
+
+// Tek bir kampanyadaki değişikliği Meta'ya yazar: { status: 'active' | 'paused' } ya da { daily_budget: 250 }.
+async function apply(bid, campaign, change) {
+  const c = conn(bid);
+  if (!c || !campaign.external_id) throw Object.assign(new Error('Bu kampanya Meta\'ya bağlı değil.'), { status: 409 });
+  if (!canWrite(c)) throw Object.assign(new Error(NO_WRITE), { status: 409 });
+  const params = {};
+  if (change.status) params.status = change.status === 'active' ? 'ACTIVE' : 'PAUSED';
+  if (change.daily_budget !== undefined) {
+    if (!(campaign.daily_budget > 0)) throw Object.assign(new Error('Bu kampanyanın bütçesi reklam seti düzeyinde tanımlı; kampanyadan değiştirilemez.'), { status: 409 });
+    params.daily_budget = String(Math.round(change.daily_budget * 100)); // Meta bütçeyi kuruş cinsinden ister
+  }
+  await graphPost('/' + campaign.external_id, params, open(c.token_enc));
+}
 const listAccounts = async (accessToken) => (await graphAll('/me/adaccounts', { fields: 'account_id,name,currency,account_status', limit: '100' }, accessToken))
   .map((a) => ({ id: String(a.account_id), name: a.name || a.account_id, currency: a.currency || '', active: a.account_status === 1 }));
 
@@ -133,14 +166,20 @@ r.get('/callback', wrap(async (req, res) => {
     const long = await graph('/oauth/access_token', { grant_type: 'fb_exchange_token', client_id: c.id, client_secret: c.secret, fb_exchange_token: short.access_token });
     const accessToken = long.access_token || short.access_token;
     const me = await graph('/me', { fields: 'name' }, accessToken);
+    // Kullanıcı izin ekranında bazı izinleri reddedebilir; gerçekten verilenler kaydedilir.
+    const granted = (await graph('/me/permissions', {}, accessToken)).data.filter((x) => x.status === 'granted').map((x) => x.permission).join(',');
     const accounts = await listAccounts(accessToken);
     const only = accounts.length === 1 ? accounts[0] : null;
-    db.prepare(`INSERT INTO meta_connections (business_id, token_enc, user_name, account_id, account_name, currency, expires_at, connected_at) VALUES (?,?,?,?,?,?,?,?)
-      ON CONFLICT(business_id) DO UPDATE SET token_enc = excluded.token_enc, user_name = excluded.user_name, account_id = excluded.account_id, account_name = excluded.account_name, currency = excluded.currency, expires_at = excluded.expires_at, connected_at = excluded.connected_at, last_error = NULL`)
-      .run(req.business.id, seal(accessToken), me.name || '', only ? only.id : null, only ? only.name : null, only ? only.currency : null, long.expires_in ? addDays(now(), Number(long.expires_in) / 86400) : null, now());
+    // Yeniden bağlanırken daha önce seçilmiş reklam hesabı hâlâ erişilebiliyorsa korunur.
+    const prev = conn(req.business.id), keep = prev && prev.account_id ? accounts.find((x) => x.id === prev.account_id) : null, sel = keep || only;
+    db.prepare(`INSERT INTO meta_connections (business_id, token_enc, user_name, account_id, account_name, currency, expires_at, connected_at, scopes) VALUES (?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(business_id) DO UPDATE SET token_enc = excluded.token_enc, user_name = excluded.user_name, account_id = excluded.account_id, account_name = excluded.account_name, currency = excluded.currency, expires_at = excluded.expires_at, connected_at = excluded.connected_at, scopes = excluded.scopes, last_error = NULL`)
+      .run(req.business.id, seal(accessToken), me.name || '', sel ? sel.id : null, sel ? sel.name : null, sel ? sel.currency : null, long.expires_in ? addDays(now(), Number(long.expires_in) / 86400) : null, now(), granted);
+    // Yönetme izni geri alındıysa canlı kural modu da kapanır.
+    if (!granted.split(',').includes('ads_management')) db.prepare("UPDATE meta_connections SET rules_mode = CASE WHEN rules_mode = 'live' THEN 'dry' ELSE rules_mode END WHERE business_id = ?").run(req.business.id);
     audit(req.user.id, req.business.id, 'meta_bagla', me.name || '');
-    if (only) await sync(req.business.id).catch(() => {});
-    back(only ? 'ok' : 'hesap');
+    if (sel) await sync(req.business.id).catch(() => {});
+    back(sel ? 'ok' : 'hesap');
   } catch (e) { console.error('[meta] bağlantı: ' + e.message); back('hata'); }
 }));
 
@@ -151,6 +190,7 @@ r.get('/status', (req, res) => {
   res.json({
     configured: configured(), redirectUri: configured() ? redirectUri() : null, connected: !!c,
     userName: c ? c.user_name : null, account: c && c.account_id ? { id: c.account_id, name: c.account_name, currency: c.currency } : null,
+    canWrite: canWrite(c), rulesMode: ruleOptions(req.business.id).mode, budgetCap: c ? c.budget_cap : null,
     expiresAt: c ? c.expires_at : null, lastSync: c ? c.last_sync : null, lastError: c ? c.last_error : null,
     campaigns: db.prepare("SELECT COUNT(*) n FROM campaigns WHERE business_id = ? AND source = 'meta'").get(req.business.id).n,
     hasDemo: !!db.prepare("SELECT 1 FROM campaigns WHERE business_id = ? AND source = 'demo' LIMIT 1").get(req.business.id),
@@ -179,6 +219,19 @@ r.post('/account', requireOwner, requireWritable, wrap(async (req, res) => {
   res.json(await sync(req.business.id));
 }));
 
+// Kuralların Meta kampanyalarına nasıl uygulanacağı: off | dry | live, ve isteğe bağlı günlük bütçe tavanı.
+r.put('/rules', requireOwner, requireWritable, (req, res) => {
+  const c = conn(req.business.id) || fail(409, 'Önce Meta hesabını bağla.');
+  const mode = str(req.body.mode, 8);
+  if (!['off', 'dry', 'live'].includes(mode)) fail(400, 'Geçersiz mod.');
+  if (mode === 'live' && !canWrite(c)) fail(409, NO_WRITE);
+  const cap = req.body.budgetCap === undefined || req.body.budgetCap === null || req.body.budgetCap === '' ? null : Number(req.body.budgetCap);
+  if (cap !== null && !(cap > 0 && cap <= 1000000)) fail(400, 'Bütçe tavanı 0\'dan büyük olmalı.');
+  db.prepare('UPDATE meta_connections SET rules_mode = ?, budget_cap = ? WHERE business_id = ?').run(mode, cap, req.business.id);
+  audit(req.user.id, req.business.id, 'meta_kural_modu', mode + (cap ? ' tavan=' + cap : ''));
+  res.json({ ok: true });
+});
+
 r.post('/sync', requireWritable, wrap(async (req, res) => res.json(await sync(req.business.id))));
 
 r.delete('/', requireOwner, (req, res) => {
@@ -188,4 +241,4 @@ r.delete('/', requireOwner, (req, res) => {
   res.json({ ok: true });
 });
 
-module.exports = { router: r, sync, syncAll, configured };
+module.exports = { router: r, sync, syncAll, configured, apply, ruleOptions, canWrite: (bid) => canWrite(conn(bid)) };

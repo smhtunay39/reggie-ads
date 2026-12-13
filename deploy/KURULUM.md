@@ -59,7 +59,7 @@ META_APP_SECRET=uygulama-gizli-anahtarı
 4. `sudo systemctl restart reggie-ads` ile servisi yeniden başlat.
 5. Panelde Entegrasyon ekranından "Meta hesabını bağla"ya bas.
 
-Panel yalnızca `ads_read` izni ister: kampanyaları ve rakamları okur, Meta'da hiçbir şeyi değiştirmez. Uygulama "geliştirme" modundayken yalnızca uygulamada rolü olan kişiler (yönetici, geliştirici, test kullanıcısı) bağlanabilir. Gizli anahtarı değiştirirsen bağlı hesapların yeniden bağlanması gerekir.
+Panel `ads_read` ve `ads_management` izinlerini ister. Yönetme izni verilmezse panel yalnızca okur. Otomatik kurallar Meta kampanyaları için varsayılan olarak kapalıdır; Optimizasyon ekranından "Öneri" ya da "Canlı" moda alınır. Uygulama "geliştirme" modundayken yalnızca uygulamada rolü olan kişiler (yönetici, geliştirici, test kullanıcısı) bağlanabilir. Gizli anahtarı değiştirirsen bağlı hesapların yeniden bağlanması gerekir.
 
 ## Sonradan
 

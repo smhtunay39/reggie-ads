@@ -1,6 +1,6 @@
 // Otomatik kurallar: tanımlar ve motor. Kurallar son 30 günün verisine bakar.
-// Meta'dan okunan kampanyalar (source = 'meta') şimdilik kapsam dışıdır: panel henüz Meta'ya yazmadığı için
-// kural yalnızca paneldeki kaydı değiştirir, gerçek kampanyayı değil. Yazma aşamasında bu sınır kalkacak.
+// Panel kampanyaları doğrudan değiştirilir. Meta kampanyaları işletmenin seçtiği moda göre işlenir:
+//   off  : dokunulmaz        dry : yalnızca "öneri" olarak geçmişe yazılır        live : Meta'da gerçekten uygulanır
 const { db, now } = require('./db');
 
 const RULES = [
@@ -15,20 +15,24 @@ const RULES = [
 ];
 // Aynı kampanyaya birden fazla kural uyarsa öncelik: kapat, aç, azalt, artır.
 const ORDER = ['k1', 'k2', 'o1', 'd2', 'd1', 'a3', 'a1', 'a2'];
+// Güvenlik sınırları: aynı kampanyaya 24 saatte en fazla bir işlem, bütçesine 72 saatte en fazla bir değişiklik.
 const COOLDOWN_HOURS = 24;
+const BUDGET_COOLDOWN_HOURS = 72;
 
 const tl = (n) => Math.round(n).toLocaleString('tr-TR') + ' ₺';
+const hoursAgo = (h) => new Date(Date.now() - h * 3600000).toISOString();
 
-function run(businessId) {
+// Hangi kampanyaya hangi kuralın uygulanacağını hesaplar; hiçbir şeyi değiştirmez.
+function plan(businessId, metaOpts) {
   const enabled = new Set(db.prepare('SELECT rule_id FROM rules WHERE business_id = ? AND enabled = 1').all(businessId).map((r) => r.rule_id));
   if (!enabled.size) return [];
   const since = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
   const rows = db.prepare(`SELECT c.*, COALESCE(SUM(m.spend),0) spend, COALESCE(SUM(m.revenue),0) revenue, COALESCE(SUM(m.conv),0) conv
     FROM campaigns c LEFT JOIN metrics m ON m.campaign_id = c.id AND m.day >= ?
-    WHERE c.business_id = ? AND c.status IN ('active','paused') AND c.source != 'meta' GROUP BY c.id HAVING spend > 0`).all(since, businessId);
-  const cutoff = new Date(Date.now() - COOLDOWN_HOURS * 3600000).toISOString();
-  const recent = new Set(db.prepare('SELECT campaign_id FROM actions WHERE business_id = ? AND at > ?').all(businessId, cutoff).map((r) => r.campaign_id));
-  const done = [];
+    WHERE c.business_id = ? AND c.status IN ('active','paused') GROUP BY c.id HAVING spend > 0`).all(since, businessId);
+  const recent = db.prepare('SELECT campaign_id, kind, at FROM actions WHERE business_id = ? AND at > ?').all(businessId, hoursAgo(BUDGET_COOLDOWN_HOURS));
+  const lastReal = db.prepare("SELECT kind FROM actions WHERE campaign_id = ? AND kind IN ('up','down','off','on') ORDER BY id DESC LIMIT 1");
+  const out = [];
   for (const platform of ['Meta', 'Google']) {
     const list = rows.filter((c) => c.platform === platform);
     if (!list.length) continue;
@@ -36,30 +40,70 @@ function run(businessId) {
     const accRoas = spend ? revenue / spend : 0, accCpa = conv ? spend / conv : Infinity;
     const best = list.slice().sort((x, y) => y.revenue / y.spend - x.revenue / x.spend)[0];
     for (const c of list) {
-      if (recent.has(c.id)) continue; // aynı kampanyaya 24 saatte bir işlem
+      const isMeta = c.source === 'meta';
+      if (isMeta && (!metaOpts || metaOpts.mode === 'off')) continue;
+      const mine = recent.filter((a) => a.campaign_id === c.id);
+      if (mine.some((a) => a.at > hoursAgo(COOLDOWN_HOURS))) continue;
+      const budgetLocked = mine.some((a) => a.kind === 'up' || a.kind === 'down');
       const q = { paused: c.status === 'paused', roas: c.revenue / c.spend, cpa: c.conv ? c.spend / c.conv : Infinity, conv: c.conv, accRoas, accCpa, isBest: best.id === c.id };
-      const hit = ORDER.map((id) => RULES.find((r) => r.id === id)).find((r) => enabled.has(r.id) && r.test(q));
+      const cap = isMeta && metaOpts.cap > 0 ? metaOpts.cap : Infinity;
+      const hit = ORDER.map((id) => RULES.find((r) => r.id === id)).find((r) => {
+        if (!enabled.has(r.id) || !r.test(q)) return false;
+        if (r.kind === 'up' || r.kind === 'down') {
+          if (budgetLocked) return false;
+          if (isMeta && !(c.daily_budget > 0)) return false;       // bütçe reklam seti düzeyinde: kampanyadan değiştirilemez
+          if (r.kind === 'up' && c.daily_budget >= cap) return false; // tavana ulaşmış
+        }
+        // Yeniden açma yalnızca panelin kendi kuralıyla kapattığı kampanyalar içindir; elle kapatılana dokunulmaz.
+        if (r.kind === 'on') { const l = lastReal.get(c.id); if (!l || l.kind !== 'off') return false; }
+        return true;
+      });
       if (!hit) continue;
-      let action;
+      const h = { c, rule: hit, kind: hit.kind, isMeta };
       if (hit.kind === 'up' || hit.kind === 'down') {
-        const next = Math.max(1, Math.round(c.daily_budget * hit.factor));
-        db.prepare('UPDATE campaigns SET daily_budget = ? WHERE id = ?').run(next, c.id);
-        action = `Günlük bütçe ${tl(c.daily_budget)} → ${tl(next)}`;
-      } else if (hit.kind === 'off') { db.prepare("UPDATE campaigns SET status = 'paused' WHERE id = ?").run(c.id); action = 'Kampanya durduruldu'; }
-      else { db.prepare("UPDATE campaigns SET status = 'active' WHERE id = ?").run(c.id); action = 'Kampanya tekrar açıldı'; }
-      db.prepare('INSERT INTO actions (business_id, at, campaign_id, campaign_name, platform, rule_id, rule, action, kind) VALUES (?,?,?,?,?,?,?,?,?)')
-        .run(businessId, now(), c.id, c.name, platform, hit.id, hit.title, action, hit.kind);
-      done.push({ campaign: c.name, rule: hit.title, action });
+        h.next = Math.max(1, Math.min(cap, Math.round(c.daily_budget * hit.factor)));
+        h.change = { daily_budget: h.next }; h.text = `Günlük bütçe ${tl(c.daily_budget)} → ${tl(h.next)}`;
+      } else if (hit.kind === 'off') { h.change = { status: 'paused' }; h.text = 'Kampanya durduruldu'; }
+      else { h.change = { status: 'active' }; h.text = 'Kampanya tekrar açıldı'; }
+      out.push(h);
+    }
+  }
+  return out;
+}
+
+const applyLocal = (h) => (h.change.status
+  ? db.prepare('UPDATE campaigns SET status = ? WHERE id = ?').run(h.change.status, h.c.id)
+  : db.prepare('UPDATE campaigns SET daily_budget = ? WHERE id = ?').run(h.change.daily_budget, h.c.id));
+const log = (businessId, h, kind, action) => db.prepare('INSERT INTO actions (business_id, at, campaign_id, campaign_name, platform, rule_id, rule, action, kind) VALUES (?,?,?,?,?,?,?,?,?)')
+  .run(businessId, now(), h.c.id, h.c.name, h.c.platform, h.rule.id, h.rule.title, action, kind);
+
+// Kuralları çalıştırır. meta: server/meta.js modülü (verilmezse Meta kampanyalarına dokunulmaz).
+async function run(businessId, meta) {
+  const opts = meta ? meta.ruleOptions(businessId) : null;
+  const done = [];
+  for (const h of plan(businessId, opts)) {
+    if (!h.isMeta) { applyLocal(h); log(businessId, h, h.kind, h.text); done.push({ campaign: h.c.name, rule: h.rule.title, action: h.text, kind: h.kind }); continue; }
+    if (opts.mode === 'dry') { const t = 'Öneri (uygulanmadı): ' + h.text; log(businessId, h, 'dry', t); done.push({ campaign: h.c.name, rule: h.rule.title, action: t, kind: 'dry' }); continue; }
+    try {
+      await meta.apply(businessId, h.c, h.change);   // önce Meta'da; başarılıysa panel kaydı güncellenir
+      applyLocal(h); log(businessId, h, h.kind, h.text + ' (Meta\'da uygulandı)');
+      done.push({ campaign: h.c.name, rule: h.rule.title, action: h.text, kind: h.kind });
+    } catch (e) {
+      const t = 'Uygulanamadı: ' + h.text + '. ' + String(e.message).slice(0, 200); log(businessId, h, 'error', t);
+      done.push({ campaign: h.c.name, rule: h.rule.title, action: t, kind: 'error' });
     }
   }
   return done;
 }
 
 // Saatlik iş: aboneliği açık olan bütün işletmelerde kuralları çalıştırır.
-function runAll(isLocked) {
+async function runAll(isLocked, meta) {
   let n = 0;
-  for (const b of db.prepare("SELECT id FROM businesses WHERE status = 'active'").all()) if (!isLocked(b.id)) n += run(b.id).length;
+  for (const b of db.prepare("SELECT id FROM businesses WHERE status = 'active'").all()) {
+    if (isLocked(b.id)) continue;
+    try { n += (await run(b.id, meta)).length; } catch (e) { console.error('[kurallar] işletme ' + b.id + ': ' + e.message); }
+  }
   return n;
 }
 
-module.exports = { RULES, run, runAll };
+module.exports = { RULES, plan, run, runAll };

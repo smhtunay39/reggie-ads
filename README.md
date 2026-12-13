@@ -6,7 +6,7 @@ Meta ve Google reklamları için çok işletmeli yönetim paneli. Her işletme k
 
 - **Hesaplar:** giriş, çıkış, şifre değiştirme, ekip üyesi ekleme/çıkarma. Şifreler bcrypt ile saklanır.
 - **İşletme paneli:** ana ekran, reklam yöneticisi, kampanya oluşturma (taslak), optimizasyon kuralları, raporlar, katalog, SEO analizi, AI asistanın hazır soruları, abonelik, hesap ayarları.
-- **Kural motoru:** sekiz hazır kural; açık olanlar saatte bir kendiliğinden çalışır, her işlem geçmişe yazılır. Aynı kampanyaya 24 saatte en fazla bir işlem yapılır.
+- **Kural motoru:** sekiz hazır kural; açık olanlar saatte bir kendiliğinden çalışır, her işlem geçmişe yazılır. Güvenlik sınırları: aynı kampanyaya 24 saatte en fazla bir işlem, bütçesine 72 saatte en fazla bir değişiklik; isteğe bağlı günlük bütçe tavanı; yeniden açma kuralı yalnızca kuralın kendi kapattığı kampanyalara uygulanır.
 - **SEO analizi:** verilen sitenin ana sayfasını gerçekten indirir ve 13 kontrol yapar.
 - **Abonelik:** 14 günlük deneme, üç paket, paket limitleri (kural, kullanıcı, kampanya, kredi), fatura kaydı, iptal ve yenileme. Süresi biten işletmenin paneli salt okunur olur.
 - **Yönetim paneli:** özet (aylık gelir, abone sayıları), işletmeler (yeni işletme aç, paket tanımla, süre uzat, kredi ekle, askıya al, işletme olarak gör), kullanıcılar, paketler (fiyat ve limit düzenleme), faturalar, kayıt defteri.
@@ -17,7 +17,7 @@ Herkese açık kayıt **kapalıdır**: işletmeleri yönetici, Yönetim paneli �
 
 | Konu | Durum |
 |---|---|
-| Meta reklam hesabı | **Okuma var, yazma yok.** Hesap bağlanınca kampanyalar ve son 30 günün günlük rakamları çekilir, saatte bir yenilenir. Panel Meta'da hiçbir şeyi değiştirmez; Meta kampanyaları salt okunurdur ve otomatik kurallar onlara uygulanmaz. Gerçek Meta hesabıyla henüz denenmedi; testler sahte bir Meta sunucusuna karşı yapıldı. |
+| Meta reklam hesabı | **Okuma ve yazma var.** Kampanyalar ve son 30 günün günlük rakamları çekilir, saatte bir yenilenir. Yönetme izni verilmişse panelden kampanya açılıp kapatılır ve kampanya düzeyindeki günlük bütçe değiştirilir. Otomatik kurallar Meta kampanyaları için üç modda çalışır: kapalı (varsayılan), öneri, canlı. Okuma gerçek hesapla denendi; yazma yalnızca sahte Meta sunucusuna karşı test edildi. Reklam seti düzeyindeki bütçeler ve kampanya yayınlama yok. |
 | Google Ads bağlantısı | Yok. |
 | Panelden kampanya yayınlama | Yok. Panelde oluşturulan kampanyalar taslak olarak kaydedilir. |
 | Gerçek ödeme | Yok. `PAYMENT_PROVIDER=mock` bir test ödeme ekranı açar, tahsilat yapmaz. Kayıt kapalıyken sorun değil; kaydı herkese açmadan önce gerçek sağlayıcı bağlanmalı. |
@@ -36,7 +36,7 @@ npm start
 
 Tarayıcıda `http://localhost:3000` adresini aç. İlk açılışta terminalde yönetici hesabının e-postası ve şifresi **bir kez** yazılır; not al. Kendin belirlemek istersen çalıştırmadan önce `ADMIN_EMAIL` ve `ADMIN_PASSWORD` ortam değişkenlerini ver (`.env.example` dosyasına bak).
 
-Testleri çalıştırmak için: `npm test` (sunucuyu bellekte açar, 63 kontrol yapar).
+Testleri çalıştırmak için: `npm test` (sunucuyu bellekte açar, 84 kontrol yapar).
 
 ## Sunucuya kurma
 
@@ -66,7 +66,7 @@ test/mock-meta.mjs              testlerde kullanılan sahte Meta sunucusu
 ## Sıradaki adımlar
 
 1. **Gerçek ödeme sağlayıcısı.** `server/billing.js` içindeki `providers` nesnesine yeni bir sağlayıcı eklenir; sağlayıcıdan gelen ödeme bildirimi `billing.confirm()` fonksiyonunu çağırır. Bunun için sağlayıcıdan (ör. iyzico, PayTR) bir üye işyeri hesabı ve test anahtarları gerekir.
-2. **Meta'da yazma.** Aç/kapa, bütçe değiştirme ve kampanya yayınlama (`ads_management` izni). O zaman kural motoru Meta kampanyalarına da uygulanır.
+2. **Meta'da kalanlar.** Reklam seti düzeyinde bütçe ve aç/kapa, panelden kampanya yayınlama.
 3. **Google Ads bağlantısı.**
 4. **E-posta:** şifre sıfırlama, ekip daveti, fatura bildirimi.
 5. **Yasal metinler:** KVKK aydınlatma metni, kullanım koşulları, mesafeli satış sözleşmesi.

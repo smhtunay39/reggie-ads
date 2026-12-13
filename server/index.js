@@ -43,7 +43,7 @@ app.use((err, req, res, next) => {
 function jobs() {
   const safe = (name, fn) => { try { fn(); } catch (e) { console.error('[is] ' + name, e); } };
   safe('abonelik', () => billing.tick());
-  setInterval(() => safe('kurallar', () => rules.runAll((id) => billing.state(id).locked)), 3600000).unref();
+  setInterval(() => rules.runAll((id) => billing.state(id).locked, meta).catch((e) => console.error('[is] kurallar', e)), 3600000).unref();
   setInterval(() => safe('abonelik', () => billing.tick()), 6 * 3600000).unref();
   setInterval(() => meta.syncAll().catch((e) => console.error('[is] meta', e)), 3600000).unref();
 }
