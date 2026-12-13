@@ -96,6 +96,12 @@ const listAccounts = async (accessToken) => (await graphAll('/me/adaccounts', { 
 const GOAL = { OUTCOME_SALES: 'Satış', OUTCOME_LEADS: 'Potansiyel müşteri', OUTCOME_TRAFFIC: 'Site trafiği', OUTCOME_ENGAGEMENT: 'Etkileşim', OUTCOME_AWARENESS: 'Bilinirlik', OUTCOME_APP_PROMOTION: 'Uygulama' };
 const PURCHASE = ['omni_purchase', 'purchase', 'offsite_conversion.fb_pixel_purchase'];
 const LEAD = ['lead', 'onsite_conversion.lead_grouped', 'offsite_conversion.fb_pixel_lead'];
+const liveOnly = (list) => list.filter((k) => !['DELETED', 'ARCHIVED'].includes(k.effective_status));
+const METRIC_FIELDS = 'spend,impressions,clicks,actions,action_values';
+const numbers = (r) => [Number(r.spend) || 0, pick(r.action_values, PURCHASE), Math.round(pick(r.actions, PURCHASE) || pick(r.actions, LEAD)), Math.round(Number(r.clicks) || 0), Math.round(Number(r.impressions) || 0)];
+// Kırılımlar: Meta'nın alan adı -> paneldeki tür. Hesap düzeyinde, son 30 günün toplamı olarak çekilir.
+const BREAKDOWNS = { age: ['age'], gender: ['gender'], region: ['region'], placement: ['publisher_platform', 'platform_position'], device: ['device_platform'] };
+const BREAKDOWN_EVERY_HOURS = 6;
 const pick = (list, types) => { for (const t of types) { const a = (list || []).find((x) => x.action_type === t); if (a) return Number(a.value) || 0; } return 0; };
 
 // Seçili reklam hesabının kampanyalarını ve son 30 günün günlük rakamlarını panele yazar.
@@ -109,7 +115,8 @@ async function sync(bid) {
       graphAll(acct + '/campaigns', { fields: 'id,name,objective,effective_status,daily_budget', limit: '200' }, accessToken),
       graphAll(acct + '/insights', { level: 'campaign', time_increment: '1', time_range: JSON.stringify({ since, until }), fields: 'campaign_id,spend,impressions,clicks,actions,action_values', limit: '500' }, accessToken),
     ]);
-    const live = camps.filter((k) => !['DELETED', 'ARCHIVED'].includes(k.effective_status));
+    const live = liveOnly(camps);
+    let campaignIds;
     tx(() => {
       const byExt = new Map(db.prepare("SELECT id, external_id FROM campaigns WHERE business_id = ? AND source = 'meta'").all(bid).map((r) => [r.external_id, r.id]));
       const seen = new Set();
@@ -127,15 +134,66 @@ async function sync(bid) {
       const put = db.prepare('INSERT OR REPLACE INTO metrics (campaign_id, day, spend, revenue, conv, clicks, impr) VALUES (?,?,?,?,?,?,?)');
       for (const r of rows) {
         const id = byExt.get(String(r.campaign_id)); if (!id || !r.date_start) continue;
-        put.run(id, r.date_start, Number(r.spend) || 0, pick(r.action_values, PURCHASE), Math.round(pick(r.actions, PURCHASE) || pick(r.actions, LEAD)), Math.round(Number(r.clicks) || 0), Math.round(Number(r.impressions) || 0));
+        put.run(id, r.date_start, ...numbers(r));
       }
+      campaignIds = byExt;
       db.prepare('UPDATE meta_connections SET last_sync = ?, last_error = NULL WHERE business_id = ?').run(now(), bid);
     });
-    return { campaigns: live.length, rows: rows.length };
+    // Reklam setleri, reklamlar ve kırılımlar ek bilgidir: biri çekilemezse kampanya eşitlemesi yine başarılı sayılır.
+    const extra = { adsets: 0, ads: 0, warning: null };
+    try { Object.assign(extra, await syncNodes(bid, accessToken, acct, { since, until }, campaignIds)); } catch (e) { extra.warning = 'Reklam setleri çekilemedi: ' + e.message; }
+    if (!c.breakdown_sync || c.breakdown_sync < new Date(Date.now() - BREAKDOWN_EVERY_HOURS * 3600000).toISOString()) {
+      try { await syncBreakdowns(bid, accessToken, acct, { since, until }); } catch (e) { extra.warning = extra.warning || 'Kırılımlar çekilemedi: ' + e.message; }
+    }
+    if (extra.warning) db.prepare('UPDATE meta_connections SET last_error = ? WHERE business_id = ?').run(extra.warning.slice(0, 300), bid);
+    return { campaigns: live.length, rows: rows.length, adsets: extra.adsets, ads: extra.ads, warning: extra.warning };
   } catch (e) {
     db.prepare('UPDATE meta_connections SET last_error = ? WHERE business_id = ?').run(e.code === 190 ? 'Meta bağlantısının süresi dolmuş ya da izin kaldırılmış. Hesabı yeniden bağla.' : String(e.message).slice(0, 300), bid);
     throw e;
   }
+}
+
+// Reklam setleri ve reklamlar: kendileri ve günlük rakamları.
+async function syncNodes(bid, accessToken, acct, range, campaignIds) {
+  const ins = (level, idField) => graphAll(acct + '/insights', { level, time_increment: '1', time_range: JSON.stringify(range), fields: idField + ',' + METRIC_FIELDS, limit: '500' }, accessToken);
+  const [adsets, ads, ra, rd] = await Promise.all([
+    graphAll(acct + '/adsets', { fields: 'id,name,campaign_id,effective_status,daily_budget', limit: '200' }, accessToken),
+    graphAll(acct + '/ads', { fields: 'id,name,adset_id,campaign_id,effective_status', limit: '200' }, accessToken),
+    ins('adset', 'adset_id'), ins('ad', 'ad_id'),
+  ]);
+  tx(() => {
+    const known = new Map(db.prepare('SELECT id, level, external_id FROM meta_nodes WHERE business_id = ?').all(bid).map((n) => [n.level + ':' + n.external_id, n.id]));
+    const seen = new Set();
+    const upsert = (level, k, parent, budget) => {
+      const cid = campaignIds.get(String(k.campaign_id)); if (!cid) return;
+      const key = level + ':' + k.id, status = k.effective_status === 'ACTIVE' ? 'active' : 'paused', name = String(k.name || k.id).slice(0, 160);
+      if (known.has(key)) db.prepare('UPDATE meta_nodes SET name = ?, status = ?, daily_budget = ?, parent_ext = ?, campaign_id = ? WHERE id = ?').run(name, status, budget, parent, cid, known.get(key));
+      else known.set(key, db.prepare('INSERT INTO meta_nodes (business_id, level, external_id, parent_ext, campaign_id, name, status, daily_budget) VALUES (?,?,?,?,?,?,?,?)').run(bid, level, String(k.id), parent, cid, name, status, budget).lastInsertRowid);
+      seen.add(key);
+    };
+    for (const k of liveOnly(adsets)) upsert('adset', k, String(k.campaign_id), k.daily_budget ? Number(k.daily_budget) / 100 : 0);
+    for (const k of liveOnly(ads)) upsert('ad', k, String(k.adset_id), 0);
+    for (const [key, id] of known) if (!seen.has(key)) db.prepare("UPDATE meta_nodes SET status = 'paused' WHERE id = ?").run(id);
+    const put = db.prepare('INSERT OR REPLACE INTO node_metrics (node_id, day, spend, revenue, conv, clicks, impr) VALUES (?,?,?,?,?,?,?)');
+    for (const r of ra) { const id = known.get('adset:' + r.adset_id); if (id && r.date_start) put.run(id, r.date_start, ...numbers(r)); }
+    for (const r of rd) { const id = known.get('ad:' + r.ad_id); if (id && r.date_start) put.run(id, r.date_start, ...numbers(r)); }
+  });
+  return { adsets: liveOnly(adsets).length, ads: liveOnly(ads).length };
+}
+
+// Yaş, cinsiyet, bölge, yerleşim ve cihaz kırılımları (son 30 günün toplamı).
+async function syncBreakdowns(bid, accessToken, acct, range) {
+  const sets = {};
+  for (const [kind, fields] of Object.entries(BREAKDOWNS)) {
+    const rows = await graphAll(acct + '/insights', { level: 'account', breakdowns: fields.join(','), time_range: JSON.stringify(range), fields: METRIC_FIELDS, limit: '500' }, accessToken);
+    sets[kind] = rows.map((r) => [fields.map((f) => r[f]).filter(Boolean).join(' / ') || 'bilinmiyor', ...numbers(r)]);
+  }
+  tx(() => {
+    db.prepare('DELETE FROM meta_breakdowns WHERE business_id = ?').run(bid);
+    const put = db.prepare('INSERT OR REPLACE INTO meta_breakdowns (business_id, kind, label, spend, revenue, conv, clicks, impr) VALUES (?,?,?,?,?,?,?,?)');
+    for (const [kind, rows] of Object.entries(sets)) for (const r of rows) put.run(bid, kind, String(r[0]).slice(0, 120), ...r.slice(1));
+    db.prepare('UPDATE meta_connections SET breakdown_sync = ? WHERE business_id = ?').run(now(), bid);
+  });
 }
 
 // Saatlik iş: hesabı seçilmiş bütün bağlantıları sırayla eşitler; biri hata verirse diğerleri devam eder.
@@ -214,8 +272,8 @@ r.post('/account', requireOwner, requireWritable, wrap(async (req, res) => {
   const c = conn(req.business.id) || fail(409, 'Önce Meta hesabını bağla.');
   const a = (await listAccounts(open(c.token_enc))).find((x) => x.id === str(req.body.id, 40)) || fail(404, 'Bu reklam hesabına erişimin yok.');
   // Hesap değişirse önceki hesabın kampanyaları silinir ki rakamlar karışmasın.
-  if (c.account_id && c.account_id !== a.id) db.prepare("DELETE FROM campaigns WHERE business_id = ? AND source = 'meta'").run(req.business.id);
-  db.prepare('UPDATE meta_connections SET account_id = ?, account_name = ?, currency = ?, last_sync = NULL WHERE business_id = ?').run(a.id, a.name, a.currency, req.business.id);
+  if (c.account_id && c.account_id !== a.id) { db.prepare("DELETE FROM campaigns WHERE business_id = ? AND source = 'meta'").run(req.business.id); db.prepare('DELETE FROM meta_breakdowns WHERE business_id = ?').run(req.business.id); }
+  db.prepare('UPDATE meta_connections SET account_id = ?, account_name = ?, currency = ?, last_sync = NULL, breakdown_sync = NULL WHERE business_id = ?').run(a.id, a.name, a.currency, req.business.id);
   res.json(await sync(req.business.id));
 }));
 
@@ -232,11 +290,52 @@ r.put('/rules', requireOwner, requireWritable, (req, res) => {
   res.json({ ok: true });
 });
 
+// Reklam setleri ya da reklamlar, seçilen aralığın rakamlarıyla.
+r.get('/nodes', (req, res) => {
+  const level = req.query.level === 'ad' ? 'ad' : 'adset';
+  const from = new Date(Date.now() - ((req.query.range === '7' ? 7 : 30) - 1) * 86400000).toISOString().slice(0, 10);
+  res.json({ nodes: db.prepare(`SELECT n.id, n.level, n.name, n.status, n.daily_budget, c.name campaign, p.name adset,
+      COALESCE(SUM(m.spend),0) spend, COALESCE(SUM(m.revenue),0) revenue, COALESCE(SUM(m.conv),0) conv, COALESCE(SUM(m.clicks),0) clicks, COALESCE(SUM(m.impr),0) impr
+    FROM meta_nodes n JOIN campaigns c ON c.id = n.campaign_id
+    LEFT JOIN meta_nodes p ON p.business_id = n.business_id AND p.level = 'adset' AND p.external_id = n.parent_ext AND n.level = 'ad'
+    LEFT JOIN node_metrics m ON m.node_id = n.id AND m.day >= ?
+    WHERE n.business_id = ? AND n.level = ? GROUP BY n.id ORDER BY spend DESC, n.id DESC`).all(from, req.business.id, level) });
+});
+
+// Reklam seti ya da reklamda aç/kapa; reklam setinde günlük bütçe. Önce Meta'ya yazılır.
+r.patch('/nodes/:id', requireWritable, wrap(async (req, res) => {
+  const n = db.prepare('SELECT * FROM meta_nodes WHERE id = ? AND business_id = ?').get(Number(req.params.id), req.business.id) || fail(404, 'Kayıt bulunamadı.');
+  const c = conn(req.business.id);
+  if (!canWrite(c)) fail(409, NO_WRITE);
+  const params = {}, local = {};
+  if (req.body.status !== undefined) {
+    if (!['active', 'paused'].includes(req.body.status)) fail(400, 'Geçersiz durum.');
+    params.status = req.body.status === 'active' ? 'ACTIVE' : 'PAUSED'; local.status = req.body.status;
+  }
+  if (req.body.daily_budget !== undefined) {
+    const b = Number(req.body.daily_budget);
+    if (n.level !== 'adset' || !(n.daily_budget > 0)) fail(409, 'Bu kaydın kendi bütçesi yok; bütçe kampanya düzeyinde tanımlı.');
+    if (!(b > 0) || b > 1000000) fail(400, 'Geçersiz bütçe.');
+    params.daily_budget = String(Math.round(b * 100)); local.daily_budget = b;
+  }
+  if (!Object.keys(params).length) fail(400, 'Değişiklik yok.');
+  await graphPost('/' + n.external_id, params, open(c.token_enc));
+  for (const [k, v] of Object.entries(local)) db.prepare(`UPDATE meta_nodes SET ${k === 'status' ? 'status' : 'daily_budget'} = ? WHERE id = ?`).run(v, n.id);
+  audit(req.user.id, req.business.id, 'meta_' + n.level + '_degistir', n.name + ': ' + JSON.stringify(local));
+  res.json({ ok: true });
+}));
+
+r.get('/breakdowns', (req, res) => {
+  const out = {};
+  for (const b of db.prepare('SELECT kind, label, spend, revenue, conv, clicks, impr FROM meta_breakdowns WHERE business_id = ? ORDER BY spend DESC').all(req.business.id)) (out[b.kind] = out[b.kind] || []).push(b);
+  res.json({ breakdowns: out });
+});
+
 r.post('/sync', requireWritable, wrap(async (req, res) => res.json(await sync(req.business.id))));
 
 r.delete('/', requireOwner, (req, res) => {
   db.prepare('DELETE FROM meta_connections WHERE business_id = ?').run(req.business.id);
-  if (req.body && req.body.removeData) db.prepare("DELETE FROM campaigns WHERE business_id = ? AND source = 'meta'").run(req.business.id);
+  if (req.body && req.body.removeData) { db.prepare("DELETE FROM campaigns WHERE business_id = ? AND source = 'meta'").run(req.business.id); db.prepare('DELETE FROM meta_breakdowns WHERE business_id = ?').run(req.business.id); }
   audit(req.user.id, req.business.id, 'meta_kes', '');
   res.json({ ok: true });
 });

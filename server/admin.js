@@ -1,7 +1,8 @@
 // Yönetici paneli uçları: yalnızca is_admin = 1 kullanıcılar erişir.
 const express = require('express');
-const { db, now, addDays, audit, addCredits } = require('./db');
-const { requireAdmin, createAccount, fail, str } = require('./auth');
+const bcrypt = require('bcryptjs');
+const { db, tx, now, addDays, audit, addCredits } = require('./db');
+const { requireAdmin, createAccount, metaHealth, fail, str } = require('./auth');
 const billing = require('./billing');
 
 const r = express.Router();
@@ -20,6 +21,8 @@ r.get('/summary', (req, res) => {
     revenue30: n("SELECT COALESCE(SUM(amount),0) n FROM invoices WHERE status = 'paid' AND created_at > ?", monthAgo),
     signups30: n('SELECT COUNT(*) n FROM businesses WHERE created_at > ?', monthAgo),
     provider: billing.PROVIDER,
+    // Meta bağlantısı kopmuş ya da 7 gün içinde sona erecek işletmeler
+    metaAlerts: db.prepare('SELECT b.id, b.name FROM meta_connections m JOIN businesses b ON b.id = m.business_id').all().map((b) => ({ ...b, ...metaHealth(b.id) })).filter((b) => b.warn),
   });
 });
 
@@ -69,6 +72,34 @@ r.patch('/businesses/:id', (req, res) => {
     addCredits(id, c, 'Yönetici düzeltmesi'); done.push('kredi=' + c);
   }
   audit(req.user.id, id, 'admin_isletme', b.name + ': ' + done.join(', '));
+  res.json({ ok: true });
+});
+
+// İşletmeyi tüm verisiyle kalıcı olarak siler. Yanlışlıkla silmeyi önlemek için işletme adının yazılması istenir.
+r.delete('/businesses/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const b = db.prepare('SELECT * FROM businesses WHERE id = ?').get(id) || fail(404, 'İşletme bulunamadı.');
+  if (str(req.body.confirm, 80) !== b.name) fail(400, 'Onay için işletme adını aynen yaz.');
+  tx(() => {
+    // Yalnızca bu işletmeye bağlı, yönetici olmayan kullanıcılar da silinir.
+    const users = db.prepare('SELECT user_id FROM members WHERE business_id = ?').all(id).map((m) => m.user_id);
+    for (const t of ['actions', 'invoices', 'payments', 'credit_ledger', 'oauth_states']) db.prepare(`DELETE FROM ${t} WHERE business_id = ?`).run(id);
+    db.prepare('UPDATE sessions SET business_id = NULL, impersonating = 0 WHERE business_id = ?').run(id);
+    db.prepare('DELETE FROM businesses WHERE id = ?').run(id);
+    for (const u of users) if (!db.prepare('SELECT 1 FROM members WHERE user_id = ?').get(u)) db.prepare('DELETE FROM users WHERE id = ? AND is_admin = 0').run(u);
+    audit(req.user.id, null, 'admin_isletme_sil', b.name);
+  });
+  res.json({ ok: true });
+});
+
+// E-posta gönderimi olmadığı için şifreyi yönetici sıfırlar ve kullanıcıya iletir.
+r.post('/users/:id/password', (req, res) => {
+  const u = db.prepare('SELECT id, email FROM users WHERE id = ?').get(Number(req.params.id)) || fail(404, 'Kullanıcı bulunamadı.');
+  const pass = typeof req.body.password === 'string' ? req.body.password : '';
+  if (pass.length < 8) fail(400, 'Şifre en az 8 karakter olmalı.');
+  db.prepare('UPDATE users SET pass_hash = ? WHERE id = ?').run(bcrypt.hashSync(pass, 10), u.id);
+  if (u.id !== req.user.id) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
+  audit(req.user.id, null, 'admin_sifre_sifirla', u.email);
   res.json({ ok: true });
 });
 

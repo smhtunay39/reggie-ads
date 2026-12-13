@@ -63,6 +63,14 @@ const requireWritable = (req, res, next) => {
   next();
 };
 
+// Meta bağlantısının durumu: süresi dolmak üzereyse ya da hata varsa panelde uyarı gösterilir.
+function metaHealth(bid) {
+  const c = db.prepare('SELECT expires_at, last_error, account_id FROM meta_connections WHERE business_id = ?').get(bid);
+  if (!c) return null;
+  const daysLeft = c.expires_at ? Math.ceil((new Date(c.expires_at) - Date.now()) / 86400000) : null;
+  return { daysLeft, error: c.last_error || null, warn: !!c.last_error || (daysLeft !== null && daysLeft <= 7) };
+}
+
 const router = express.Router();
 
 // Kayıt varsayılan olarak kapalıdır; işletmeleri yönetici açar. ALLOW_SIGNUP=1 herkese açık kaydı açar.
@@ -122,7 +130,8 @@ router.get('/me', requireUser, (req, res) => {
     role: req.role || null,
     impersonating: !!(req.session && req.session.impersonating),
     subscription: req.business ? billing.state(req.business.id) : null,
+    meta: req.business ? metaHealth(req.business.id) : null,
   });
 });
 
-module.exports = { router, createAccount, load, requireUser, requireBusiness, requireAdmin, requireOwner, requireWritable, HttpError, fail, str, emailOk };
+module.exports = { router, createAccount, metaHealth, load, requireUser, requireBusiness, requireAdmin, requireOwner, requireWritable, HttpError, fail, str, emailOk };

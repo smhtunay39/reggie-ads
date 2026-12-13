@@ -20,6 +20,8 @@ const x = (n) => n.toFixed(2).replace('.', ',') + 'x';
 
 function campaigns(businessId, from, platform) {
   return db.prepare(`SELECT c.id, c.platform, c.name, c.goal, c.status, c.daily_budget, c.source, c.audience,
+      COALESCE(NULLIF((SELECT SUM(n.daily_budget) FROM meta_nodes n WHERE n.campaign_id = c.id AND n.level = 'adset' AND n.status = 'active'), 0),
+        (SELECT SUM(n.daily_budget) FROM meta_nodes n WHERE n.campaign_id = c.id AND n.level = 'adset'), 0) adset_budget,
       COALESCE(SUM(m.spend),0) spend, COALESCE(SUM(m.revenue),0) revenue, COALESCE(SUM(m.conv),0) conv, COALESCE(SUM(m.clicks),0) clicks, COALESCE(SUM(m.impr),0) impr
     FROM campaigns c LEFT JOIN metrics m ON m.campaign_id = c.id AND m.day >= ?
     WHERE c.business_id = ? ${platform ? 'AND c.platform = ?' : ''} GROUP BY c.id ORDER BY spend DESC, c.id DESC`).all(...[from, businessId].concat(platform ? [platform] : []));

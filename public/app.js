@@ -109,11 +109,24 @@ const SCREENS = {
       return isMeta(q) ? () => modal(next === 'active' ? 'Kampanyayı yayına al' : 'Kampanyayı durdur', [], next === 'active' ? 'Yayına al' : 'Durdur', go, '"' + q.name + '" Meta\'da ' + (next === 'active' ? 'yayına alınacak ve harcama başlayacak.' : 'durdurulacak.')) : act(go); };
     const actions = (q) => (isMeta(q) && !ov.metaWrite ? tag('Salt okunur', 'info')
       : (isMeta(q) && !(q.daily_budget > 0) ? '' : btn('Bütçe', () => budget(q), 'ghost sm')) + (q.status === 'draft' ? btn('Sil', act(() => api('DELETE', '/campaigns/' + q.id), 'Taslak silindi.'), 'danger sm') : toggle(q.status === 'active', q.name + ' kampanyası açık', flip(q))));
-    return seg('Platform', ['Meta', 'Google'], S.plat, (o) => { S.plat = o; render(); }, ['TikTok']) +
+    const platSeg = seg('Platform', ['Meta', 'Google'], S.plat, (o) => { S.plat = o; render(); }, ['TikTok']);
+    // Meta bağlıysa reklam seti ve reklam düzeyine inilebilir.
+    const [lvl, lvlTabs] = S.plat === 'Meta' && c.some(isMeta) ? tabs('Seviye', ['Kampanyalar', 'Reklam setleri', 'Reklamlar']) : ['Kampanyalar', ''];
+    if (lvl !== 'Kampanyalar') {
+      const nodes = (await api('GET', '/meta/nodes?level=' + (lvl === 'Reklamlar' ? 'ad' : 'adset') + '&' + rangeQ())).nodes, mR = Math.max(1, ...nodes.filter((q) => q.spend).map((q) => q.revenue / q.spend));
+      const nBudget = (q) => modal('Günlük bütçe: ' + q.name, [{ name: 'daily_budget', label: 'Günlük bütçe (₺)', type: 'number', value: q.daily_budget }], 'Kaydet', (v) => api('PATCH', '/meta/nodes/' + q.id, { daily_budget: Number(v.daily_budget) }), 'Bu değişiklik Meta\'da hemen uygulanır.');
+      const nFlip = (q) => { const next = q.status === 'active' ? 'paused' : 'active'; return () => modal(next === 'active' ? 'Yayına al' : 'Durdur', [], next === 'active' ? 'Yayına al' : 'Durdur', () => api('PATCH', '/meta/nodes/' + q.id, { status: next }), '"' + q.name + '" Meta\'da ' + (next === 'active' ? 'yayına alınacak.' : 'durdurulacak.')); };
+      const nAct = (q) => (!ov.metaWrite ? tag('Salt okunur', 'info') : (q.daily_budget > 0 ? btn('Bütçe', () => nBudget(q), 'ghost sm') : '') + toggle(q.status === 'active', q.name + ' açık', nFlip(q)));
+      return platSeg + lvlTabs + kpis([['Harcanan', tl(sum(nodes, 'spend'))], ['Dönüşüm değeri', tl(sum(nodes, 'revenue'))], ['ROAS', roas(sum(nodes, 'revenue'), sum(nodes, 'spend'))], ['Tıklama', n(sum(nodes, 'clicks'))], [lvl, n(nodes.length), 'Kayıt']]) +
+        box({ title: lvl, desc: 'Meta · son ' + S.range + ' gün', body: table([[lvl === 'Reklamlar' ? 'Reklam' : 'Reklam seti'], ['Durum'], ['Bütçe', 1], ['Harcanan', 1], ['Gösterim', 1], ['Tıklama', 1], ['ROAS', 1], ['Gelir', 1], ['', 1]],
+          nodes.map((q) => [esc(q.name) + `<small>${esc([q.campaign, q.adset].filter(Boolean).join(' › '))}</small>`, statusTag(q), q.daily_budget > 0 ? tl(q.daily_budget) + '<small>günlük</small>' : '<small>' + (q.level === 'ad' ? '–' : 'kampanyada') + '</small>', tl(q.spend), n(q.impr), n(q.clicks), roas(q.revenue, q.spend) + meter(q.spend ? (q.revenue / q.spend / mR) * 100 : 0), tl(q.revenue), `<div class="rowact">${nAct(q)}</div>`]),
+          'Bu düzeyde kayıt yok. Entegrasyon ekranından "Şimdi eşitle"ye basmayı dene.', 1000) });
+    }
+    return platSeg + lvlTabs +
       kpis([['Harcanan', tl(sp)], ['Dönüşüm değeri', tl(rev)], ['ROAS', roas(rev, sp)], ['Tıklama', n(clicks)], ['TBM', clicks ? (sp / clicks).toFixed(2).replace('.', ',') + ' ₺' : '–', 'Tıklama başı maliyet']]) +
       box({ title: S.plat + ' kampanyaları', desc: 'Son ' + S.range + ' gün', act: ['Kampanya oluştur', () => newCampaign({ platforms: [S.plat] })], body: table(
         [['Kampanya'], ['Durum'], ['Bütçe', 1], ['Harcanan', 1], ['Gösterim', 1], ['Tıklama', 1], ['ROAS', 1], ['Gelir', 1], ['', 1]],
-        c.map((q) => [esc(q.name) + `<small>${esc([q.goal, q.audience].filter(Boolean).join(' · '))}</small>`, statusTag(q), tl(q.daily_budget) + '<small>günlük</small>', tl(q.spend), n(q.impr), n(q.clicks), roas(q.revenue, q.spend) + meter(q.spend ? (q.revenue / q.spend / maxR) * 100 : 0), tl(q.revenue),
+        c.map((q) => [esc(q.name) + `<small>${esc([q.goal, q.audience].filter(Boolean).join(' · '))}</small>`, statusTag(q), tl(q.daily_budget || q.adset_budget || 0) + `<small>${!q.daily_budget && q.adset_budget ? 'reklam setlerinde' : 'günlük'}</small>`, tl(q.spend), n(q.impr), n(q.clicks), roas(q.revenue, q.spend) + meter(q.spend ? (q.revenue / q.spend / maxR) * 100 : 0), tl(q.revenue),
           `<div class="rowact">${actions(q)}</div>`]),
         'Bu platformda kampanya yok.', 1000) });
   },
@@ -195,8 +208,18 @@ const SCREENS = {
     const [ty, tyTabs] = tabs('Rapor', ['Tümü', 'Meta', 'Google'], ['TikTok']);
     const d = await api('GET', '/reports?' + rangeQ() + (ty === 'Tümü' ? '' : '&platform=' + ty)), c = d.campaigns;
     const sp = sum(c, 'spend'), rev = sum(c, 'revenue'), conv = sum(c, 'conv'), impr = sum(c, 'impr'), clicks = sum(c, 'clicks');
+    // Meta kırılımları: yaş, cinsiyet, bölge, yerleşim, cihaz (her zaman son 30 günün toplamı).
+    let breakdownBox = '';
+    const bd = ty === 'Google' ? {} : (await api('GET', '/meta/breakdowns')).breakdowns, KINDS = { 'Yaş': 'age', 'Cinsiyet': 'gender', 'Bölge': 'region', 'Yerleşim': 'placement', 'Cihaz': 'device' };
+    if (Object.keys(bd).length) {
+      const WORDS = { female: 'Kadın', male: 'Erkek', unknown: 'Bilinmiyor', mobile_app: 'Mobil uygulama', mobile_web: 'Mobil web', desktop: 'Masaüstü', facebook: 'Facebook', instagram: 'Instagram', messenger: 'Messenger', audience_network: 'Audience Network', threads: 'Threads' };
+      const pretty = (l) => l.split(' / ').map((w, i, a) => WORDS[w] || (i ? w.replace(a[0] + '_', '') : w).replace(/_/g, ' ')).join(' · ');
+      const [bk, bkTabs] = tabs('Kırılım', Object.keys(KINDS)), rows = bd[KINDS[bk]] || [], total = sum(rows, 'spend');
+      breakdownBox = box({ title: 'Kırılımlar', desc: 'Meta · son 30 gün', body: bkTabs + table([[bk], ['Harcama', 1], ['Pay', 1], ['Gelir', 1], ['ROAS', 1], ['Dönüşüm', 1], ['Tıklama', 1]],
+        rows.map((r) => [esc(pretty(r.label)), tl(r.spend), '%' + (total ? Math.round((r.spend / total) * 100) : 0) + meter(total ? (r.spend / total) * 100 : 0), tl(r.revenue), roas(r.revenue, r.spend), n(r.conv), n(r.clicks)]), 'Bu kırılımda veri yok.') });
+    }
     return tyTabs + kpis([['Gelir', tl(rev)], ['Harcama', tl(sp)], ['ROAS', roas(rev, sp)], ['Dönüşüm', n(conv)], ['Gösterim', n(impr)], ['Tıklama oranı', impr ? '%' + ((clicks / impr) * 100).toFixed(2).replace('.', ',') : '–']]) +
-      chart('Gelir', d.daily, 'revenue', tl) +
+      chart('Gelir', d.daily, 'revenue', tl) + breakdownBox +
       box({ title: 'Kampanya kırılımı', body: table([['Kampanya'], ['Platform'], ['Harcanan', 1], ['Gelir', 1], ['ROAS', 1], ['Dönüşüm', 1], ['EBM', 1]], c.map((q) => [esc(q.name), platCell(q.platform), tl(q.spend), tl(q.revenue), roas(q.revenue, q.spend), n(q.conv), q.conv ? tl(q.spend / q.conv) : '–']), 'Bu aralıkta veri yok.') });
   },
 
@@ -230,7 +253,7 @@ const SCREENS = {
       (m.lastError ? note(m.lastError, 'bad') : '') +
       (m.account.currency && m.account.currency !== 'TRY' ? note('Bu hesabın para birimi ' + m.account.currency + '. Panel tutarları ₺ işaretiyle gösteriyor; rakamlar ' + m.account.currency + ' cinsindendir.', 'warn') : '') +
       (m.hasDemo ? note('Örnek veri hâlâ duruyor ve gerçek rakamlarla karışıyor.', 'warn', owner ? 'Örnek veriyi sil' : '', act(() => api('DELETE', '/demo'), 'Örnek veri silindi.')) : '') +
-      `<div style="display:flex;flex-wrap:wrap;gap:8px">${btn('Şimdi eşitle', act(() => api('POST', '/meta/sync'), (r) => r.campaigns + ' kampanya eşitlendi.'))}${owner ? btn('Hesabı değiştir', () => { S.pickAccount = true; render(); }, 'ghost') + btn('Bağlantıyı kes ve Meta verisini sil', act(() => api('DELETE', '/meta', { removeData: true }), 'Meta bağlantısı kesildi.'), 'danger') : ''}</div>`;
+      `<div style="display:flex;flex-wrap:wrap;gap:8px">${btn('Şimdi eşitle', act(() => api('POST', '/meta/sync'), (r) => r.warning || r.campaigns + ' kampanya, ' + r.adsets + ' reklam seti, ' + r.ads + ' reklam eşitlendi.'))}${owner ? btn('Hesabı değiştir', () => { S.pickAccount = true; render(); }, 'ghost') + btn('Bağlantıyı kes ve Meta verisini sil', act(() => api('DELETE', '/meta', { removeData: true }), 'Meta bağlantısı kesildi.'), 'danger') : ''}</div>`;
     const G = [['Reklam platformları', ['Google Ads', 'TikTok Ads']], ['Raporlama', ['Google Analytics', 'Search Console']], ['E-ticaret altyapıları', ['Shopify', 'ikas', 'Ticimax', 'ideasoft']]];
     if (m.connected && m.account && !m.canWrite) body = note('Panel şu an yalnızca okuyabiliyor. Kampanya açma/kapama, bütçe değiştirme ve otomatik kurallar için yönetme izni gerekir.', 'warn', owner ? 'Yönetme izni ver' : '', async () => { location.href = (await api('POST', '/meta/connect')).url; }) + body;
     return box({ title: 'Meta Ads', desc: m.connected ? 'Bağlı kullanıcı: ' + (m.userName || '–') + ' · ' + (m.canWrite ? 'okuma ve yönetme' : 'salt okuma') : 'Facebook ve Instagram reklamları', body }) +
@@ -264,6 +287,7 @@ const ADMIN = {
   async ozet() {
     const d = await api('GET', '/admin/summary');
     return kpis([['Aylık yinelenen gelir', tl(d.mrr), 'Aktif, iptal etmemiş aboneler'], ['Son 30 gün tahsilat', tl(d.revenue30)], ['Aktif abone', n(d.active)], ['Denemede', n(d.trial)], ['Süresi biten', n(d.ended)], ['İşletme', n(d.businesses), 'Son 30 günde ' + d.signups30 + ' yeni'], ['Kullanıcı', n(d.users)]]) +
+      (d.metaAlerts.length ? box({ title: 'Meta bağlantısı ilgi bekleyenler', desc: 'Süresi 7 gün içinde dolacak ya da hata veren bağlantılar', body: table([['İşletme'], ['Kalan gün', 1], ['Durum']], d.metaAlerts.map((x) => [esc(x.name), x.daysLeft === null ? '–' : String(x.daysLeft), esc(x.error || 'Yeniden bağlanmalı')]), '', 480) }) : '') +
       (d.provider === 'mock' ? note('Ödeme sağlayıcısı test modunda (mock). Satışa açmadan önce gerçek sağlayıcı bağlanmalı; şu an gelir rakamları test ödemelerinden oluşur.', 'warn') : '');
   },
   async isletmeler() {
@@ -280,13 +304,16 @@ const ADMIN = {
       { name: 'days', label: 'Süre (gün)', type: 'number', value: 365 },
       { name: 'demo', label: 'Örnek veri', type: 'radio', value: '1', opts: [['1', 'Yüklensin'], ['', 'Boş başlasın']] },
     ], 'İşletmeyi aç', async (v) => { await api('POST', '/admin/businesses', { ...v, days: Number(v.days), demo: !!v.demo }); toast('İşletme açıldı. Giriş bilgilerini sahibine ilet.'); });
+    const remove = (b) => modal('İşletmeyi sil: ' + b.name, [{ name: 'confirm', label: 'Onaylamak için işletme adını aynen yaz', ph: b.name }], 'Kalıcı olarak sil',
+      async (v) => { await api('DELETE', '/admin/businesses/' + b.id, { confirm: v.confirm }); toast('İşletme silindi.'); }, 'İşletmenin kampanyaları, rakamları, bağlantıları, faturaları ve kullanıcıları kalıcı olarak silinir. Bu işlem geri alınamaz.');
     return box({ title: 'İşletmeler', desc: d.businesses.length + ' kayıt', act: ['+ İşletme ekle', add], body: table([['İşletme'], ['Paket'], ['Abonelik'], ['Bitiş'], ['Kredi', 1], ['Kullanıcı', 1], ['Kampanya', 1], ['', 1]], d.businesses.map((b) => [
       esc(b.name) + `<small>${esc(b.owner || '')}</small>`, esc(b.subscription.planName), tag(...ST[b.subscription.status]) + (b.status === 'suspended' ? ' ' + tag('Askıda', 'bad') : ''), day(b.subscription.periodEnd), n(b.credits), n(b.members), n(b.campaigns),
-      `<div class="rowact">${btn('Yönet', () => manage(b), 'ghost sm')}${btn(b.status === 'active' ? 'Askıya al' : 'Aç', act(() => api('PATCH', '/admin/businesses/' + b.id, { status: b.status === 'active' ? 'suspended' : 'active' })), b.status === 'active' ? 'danger sm' : 'sm')}${btn('Olarak gör', async () => { await api('POST', '/admin/impersonate/' + b.id); go('#/panel/home'); }, 'sm')}</div>`]), 'Henüz işletme yok.', 1100) });
+      `<div class="rowact">${btn('Yönet', () => manage(b), 'ghost sm')}${btn(b.status === 'active' ? 'Askıya al' : 'Aç', act(() => api('PATCH', '/admin/businesses/' + b.id, { status: b.status === 'active' ? 'suspended' : 'active' })), b.status === 'active' ? 'danger sm' : 'sm')}${btn('Olarak gör', async () => { await api('POST', '/admin/impersonate/' + b.id); go('#/panel/home'); }, 'sm')}${btn('Sil', () => remove(b), 'danger sm')}</div>`]), 'Henüz işletme yok.', 1100) });
   },
   async kullanicilar() {
     const d = await api('GET', '/admin/users');
-    return box({ title: 'Kullanıcılar', desc: d.users.length + ' kayıt', body: table([['Ad'], ['E-posta'], ['İşletme'], ['Rol'], ['Kayıt'], ['Son giriş']], d.users.map((u) => [esc(u.name), esc(u.email), esc(u.business || '–'), u.is_admin ? tag('Yönetici', 'info') : tag('Kullanıcı'), day(u.created_at), u.last_login ? stamp(u.last_login) : '–'])) });
+    return box({ title: 'Kullanıcılar', desc: d.users.length + ' kayıt', body: table([['Ad'], ['E-posta'], ['İşletme'], ['Rol'], ['Kayıt'], ['Son giriş'], ['', 1]], d.users.map((u) => [esc(u.name), esc(u.email), esc(u.business || '–'), u.is_admin ? tag('Yönetici', 'info') : tag('Kullanıcı'), day(u.created_at), u.last_login ? stamp(u.last_login) : '–',
+      `<div class="rowact">${btn('Şifre sıfırla', () => modal('Şifre sıfırla: ' + u.email, [{ name: 'password', label: 'Yeni şifre (en az 8 karakter)', type: 'password' }], 'Şifreyi değiştir', async (v) => { await api('POST', '/admin/users/' + u.id + '/password', v); toast('Şifre değiştirildi. Yeni şifreyi kullanıcıya ilet.'); }, 'Kullanıcının açık oturumları kapatılır.'), 'ghost sm')}</div>`]), '', 900) });
   },
   async paketler() {
     const d = await api('GET', '/admin/plans'), F = [['price', 'Aylık fiyat (₺)'], ['max_rules', 'Kural limiti'], ['max_members', 'Kullanıcı limiti'], ['max_campaigns', 'Kampanya limiti'], ['monthly_credits', 'Aylık kredi']];
@@ -363,8 +390,9 @@ async function render() {
     const title = cur === 'new' ? 'Kampanya oluştur' : NAV.flatMap((g) => g[1]).find((x) => x[0] === cur)[1];
     const banners = (m.impersonating ? note('Bu işletmeyi yönetici olarak görüntülüyorsun.', 'warn', 'Yönetime dön', async () => { await api('POST', '/admin/impersonate-stop'); go('#/admin/isletmeler'); }) : '') +
       (m.business.status !== 'active' ? note('İşletme hesabı askıya alınmış. Panel salt okunur.', 'bad') : s.locked ? note('Aboneliğin sona erdi. Panel salt okunur; devam etmek için bir paket seç.', 'bad', 'Paketleri gör', () => go('#/panel/billing')) : s.status === 'trial' && cur !== 'billing' ? note('Ücretsiz deneme: ' + s.daysLeft + ' gün kaldı.', '', 'Paket seç', () => go('#/panel/billing')) : '');
+    const health = m.meta && m.meta.warn && cur !== 'integ' ? note(m.meta.error || (m.meta.daysLeft > 0 ? 'Meta bağlantısı ' + m.meta.daysLeft + ' gün sonra sona eriyor; kesinti olmaması için yeniden bağlan.' : 'Meta bağlantısının süresi doldu; rakamlar güncellenmiyor.'), 'warn', 'Entegrasyona git', () => go('#/panel/integ')) : '';
     const top = seg('Tarih aralığı', ['7 gün', '30 gün'], S.range + ' gün', (o) => { S.range = parseInt(o, 10); render(); }) + btn('+ Kampanya oluştur', () => newCampaign(), 'primary');
-    app.innerHTML = shell(title, { label: 'İşletme', name: m.business.name, info: s.planName + ' · ' + n(m.business.credits) + ' kredi' }, navLinks(NAV, '#/panel/', cur === 'new' ? 'ads' : cur) + (m.user.isAdmin ? `<div><a href="#/admin/ozet">Yönetim paneli →</a></div>` : ''), banners + await SCREENS[cur](), top);
+    app.innerHTML = shell(title, { label: 'İşletme', name: m.business.name, info: s.planName + ' · ' + n(m.business.credits) + ' kredi' }, navLinks(NAV, '#/panel/', cur === 'new' ? 'ads' : cur) + (m.user.isAdmin ? `<div><a href="#/admin/ozet">Yönetim paneli →</a></div>` : ''), banners + health + await SCREENS[cur](), top);
   } catch (e) {
     if (e.status === 401) { S.me = null; return go('#/giris'); }
     app.innerHTML = `<div class="auth">${note('Ekran yüklenemedi: ' + e.message, 'bad', 'Tekrar dene', render)}</div>`;

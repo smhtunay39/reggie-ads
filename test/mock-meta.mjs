@@ -8,7 +8,10 @@ export function startMock({ secret = 'sir', port = 0 } = {}) {
   // Testlerin değiştirebildiği durum: verilen izinler, yazma hatası, kampanyaların o anki hali.
   const state = { perms: ['ads_read'], fail: false, campaigns: {
     c1: { name: 'Satış kampanyası', objective: 'OUTCOME_SALES', effective_status: 'ACTIVE', daily_budget: '25000' },
-    c2: { name: 'Form kampanyası', objective: 'OUTCOME_LEADS', effective_status: 'PAUSED' } } };
+    c2: { name: 'Form kampanyası', objective: 'OUTCOME_LEADS', effective_status: 'PAUSED' } },
+    adsets: { s1: { name: 'Geniş kitle', campaign_id: 'c1', effective_status: 'ACTIVE' }, s2: { name: 'İstanbul 25-45', campaign_id: 'c2', effective_status: 'CAMPAIGN_PAUSED', daily_budget: '5000' } },
+    ads: { a1: { name: 'Görsel A', adset_id: 's1', campaign_id: 'c1', effective_status: 'ACTIVE' }, a2: { name: 'Video B', adset_id: 's1', campaign_id: 'c1', effective_status: 'PAUSED' }, a3: { name: 'Form reklamı', adset_id: 's2', campaign_id: 'c2', effective_status: 'CAMPAIGN_PAUSED' }, a4: { name: 'Silinmiş', adset_id: 's1', campaign_id: 'c1', effective_status: 'DELETED' } } };
+  const buy = (n, v) => ({ actions: [{ action_type: 'omni_purchase', value: String(n) }], action_values: [{ action_type: 'omni_purchase', value: String(v) }] });
   const srv = http.createServer(async (q, s) => {
     const u = new URL(q.url, 'http://x'), p = u.pathname; hits.push(p);
     let raw = ''; if (q.method === 'POST') for await (const ch of q) raw += ch;
@@ -28,11 +31,12 @@ export function startMock({ secret = 'sir', port = 0 } = {}) {
     if (p === '/v27.0/me/permissions') return j({ data: state.perms.map((x) => ({ permission: x, status: 'granted' })).concat([{ permission: 'email', status: 'declined' }]) });
     // Kampanya güncelleme: POST /{kampanya-id}
     const cid = p.replace('/v27.0/', '');
-    if (q.method === 'POST' && state.campaigns[cid]) {
+    const target = state.campaigns[cid] || state.adsets[cid] || state.ads[cid];
+    if (q.method === 'POST' && target) {
       if (!state.perms.includes('ads_management')) return j({ error: { message: '(#200) Requires ads_management permission', code: 200 } }, 403);
       if (state.fail) return j({ error: { message: 'Invalid parameter', error_user_msg: 'Bütçe izin verilen en düşük tutarın altında.', code: 100 } }, 400);
-      const w = { id: cid }; if (form.get('status')) { state.campaigns[cid].effective_status = form.get('status'); w.status = form.get('status'); }
-      if (form.get('daily_budget')) { state.campaigns[cid].daily_budget = form.get('daily_budget'); w.daily_budget = form.get('daily_budget'); }
+      const w = { id: cid }; if (form.get('status')) { target.effective_status = form.get('status'); w.status = form.get('status'); }
+      if (form.get('daily_budget')) { target.daily_budget = form.get('daily_budget'); w.daily_budget = form.get('daily_budget'); }
       writes.push(w); return j({ success: true });
     }
     if (p === '/v27.0/me/adaccounts') return j({ data: [{ account_id: '111', name: 'Kafe Hesabı', currency: 'TRY', account_status: 1 }, { account_id: '222', name: 'İkinci Hesap', currency: 'USD', account_status: 1 }] });
@@ -41,14 +45,29 @@ export function startMock({ secret = 'sir', port = 0 } = {}) {
       return j({ data: Object.entries(state.campaigns).map(([id, c]) => ({ id, ...c })),
         paging: { next: `${base}/v27.0/act_111/campaigns?after=2&access_token=uzun-anahtar&appsecret_proof=${proof}` } });
     }
+    if (p === '/v27.0/act_111/adsets') return state.noNodes ? j({ error: { message: 'Simulated adset failure', code: 2 } }, 500) : j({ data: Object.entries(state.adsets).map(([id, c]) => ({ id, ...c })) });
+    if (p === '/v27.0/act_111/ads') return j({ data: Object.entries(state.ads).map(([id, c]) => ({ id, ...c })) });
     if (p === '/v27.0/act_111/insights') {
       const tr = JSON.parse(g('time_range'));
+      const row = (extra, spend, impr, clicks, more) => ({ ...extra, spend: String(spend), impressions: String(impr), clicks: String(clicks), ...(more || {}) });
+      if (g('breakdowns')) {
+        const B = {
+          'age': [row({ age: '25-34' }, 150, 5000, 110, buy(7, 900)), row({ age: '35-44' }, 70.5, 2000, 50, buy(3, 440))],
+          'gender': [row({ gender: 'female' }, 160, 5200, 120, buy(8, 1000)), row({ gender: 'male' }, 60.5, 1800, 40, buy(2, 340))],
+          'region': [row({ region: 'Istanbul' }, 140, 4500, 100, buy(6, 800)), row({ region: 'Izmir' }, 80.5, 2500, 60, buy(4, 540))],
+          'publisher_platform,platform_position': [row({ publisher_platform: 'instagram', platform_position: 'instagram_reels' }, 130, 4200, 95, buy(6, 780)), row({ publisher_platform: 'facebook', platform_position: 'feed' }, 90.5, 2800, 65, buy(4, 560))],
+          'device_platform': [row({ device_platform: 'mobile_app' }, 200, 6400, 150, buy(9, 1200)), row({ device_platform: 'desktop' }, 20.5, 600, 10, buy(1, 140))],
+        };
+        return B[g('breakdowns')] ? j({ data: B[g('breakdowns')] }) : j({ error: { message: 'Invalid breakdown', code: 100 } }, 400);
+      }
+      if (g('level') === 'adset') return j({ data: [row({ adset_id: 's1', date_start: tr.until }, 120.5, 4000, 90, buy(6, 840)), row({ adset_id: 's1', date_start: tr.since }, 100, 3000, 70, buy(4, 500)), row({ adset_id: 's2', date_start: tr.until }, 50, 1000, 20, { actions: [{ action_type: 'lead', value: '5' }] })] });
+      if (g('level') === 'ad') return j({ data: [row({ ad_id: 'a1', date_start: tr.until }, 80, 2600, 60, buy(4, 600)), row({ ad_id: 'a2', date_start: tr.until }, 40.5, 1400, 30, buy(2, 240)), row({ ad_id: 'a1', date_start: tr.since }, 100, 3000, 70, buy(4, 500)), row({ ad_id: 'a3', date_start: tr.until }, 50, 1000, 20, { actions: [{ action_type: 'lead', value: '5' }] })] });
       return j({ data: [
         { campaign_id: 'c1', date_start: tr.until, spend: '120.50', impressions: '4000', clicks: '90', actions: [{ action_type: 'link_click', value: '90' }, { action_type: 'omni_purchase', value: '6' }], action_values: [{ action_type: 'omni_purchase', value: '840.00' }] },
         { campaign_id: 'c1', date_start: tr.since, spend: '100', impressions: '3000', clicks: '70', actions: [{ action_type: 'purchase', value: '4' }], action_values: [{ action_type: 'purchase', value: '500' }] },
         { campaign_id: 'c2', date_start: tr.until, spend: '50', impressions: '1000', clicks: '20', actions: [{ action_type: 'lead', value: '5' }] }] });
     }
-    if (p === '/v27.0/act_222/campaigns' || p === '/v27.0/act_222/insights') return j({ data: [] });
+    if (p.startsWith('/v27.0/act_222/')) return j({ data: [] });
     j({ error: { message: 'Bilinmeyen yol: ' + p } }, 404);
   }).listen(port);
   return { srv, hits, writes, state, base: () => 'http://127.0.0.1:' + srv.address().port };

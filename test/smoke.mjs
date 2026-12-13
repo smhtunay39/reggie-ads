@@ -76,6 +76,20 @@ try {
   db.prepare('DELETE FROM actions').run(); await a('POST', '/rules-run');
   ok('kurallar meta kampanyasına dokunmaz', !db.prepare("SELECT 1 FROM actions WHERE campaign_name IN ('Satış kampanyası','Form kampanyası')").get() && (await a('GET', '/overview')).body.campaigns.find((c) => c.id === c1.id).daily_budget === 250);
   ok('diğer işletme görmez', (await b('GET', '/overview')).body.campaigns.length === 0);
+  // --- reklam setleri, reklamlar, kırılımlar ---
+  const sets = (await a('GET', '/meta/nodes?level=adset')).body.nodes, adsL = (await a('GET', '/meta/nodes?level=ad')).body.nodes;
+  const s1 = sets.find((x) => x.name === 'Geniş kitle'), s2 = sets.find((x) => x.name === 'İstanbul 25-45'), a1n = adsL.find((x) => x.name === 'Görsel A');
+  ok('reklam setleri', sets.length === 2 && s1.spend === 220.5 && s1.revenue === 1340 && s1.campaign === 'Satış kampanyası' && s2.daily_budget === 50 && s2.status === 'paused');
+  ok('reklamlar', adsL.length === 3 && a1n.spend === 180 && a1n.revenue === 1100 && a1n.adset === 'Geniş kitle' && !adsL.some((x) => x.name === 'Silinmiş'));
+  ok('aralık süzgeci', (await a('GET', '/meta/nodes?level=adset&range=7')).body.nodes.find((x) => x.name === 'Geniş kitle').spend === 120.5);
+  ok('kampanyada reklam seti bütçesi', (await a('GET', '/overview')).body.campaigns.find((c) => c.name === 'Form kampanyası').adset_budget === 50 && (await a('GET', '/overview')).body.campaigns.find((c) => c.name === 'Satış kampanyası').daily_budget === 250);
+  const bd = (await a('GET', '/meta/breakdowns')).body.breakdowns;
+  ok('kırılımlar', Object.keys(bd).sort().join() === 'age,device,gender,placement,region' && bd.age[0].label === '25-34' && bd.age[0].spend === 150 && bd.age[0].revenue === 900 && bd.placement[0].label === 'instagram / instagram_reels' && bd.device.length === 2);
+  ok('diğer işletme görmez (düzeyler)', (await b('GET', '/meta/nodes?level=ad')).body.nodes.length === 0 && Object.keys((await b('GET', '/meta/breakdowns')).body.breakdowns).length === 0);
+  ok('izin yokken reklam seti değişmez', (await a('PATCH', '/meta/nodes/' + s2.id, { daily_budget: 80 })).status === 409);
+  mock.state.noNodes = true; const partial = (await a('POST', '/meta/sync')).body; mock.state.noNodes = false;
+  ok('reklam seti hatası kampanyaları bozmaz', partial.campaigns === 2 && /Reklam setleri çekilemedi/.test(partial.warning) && (await a('GET', '/auth/me')).body.meta.warn === true);
+  ok('sonraki eşitleme uyarıyı temizler', (await a('POST', '/meta/sync')).body.warning === null && (await a('GET', '/auth/me')).body.meta.warn === false);
   // --- Meta'ya yazma ---
   const metaCamp = async (name) => (await a('GET', '/overview')).body.campaigns.find((c) => c.name === name);
   const clearMetaActions = () => db.prepare("DELETE FROM actions WHERE campaign_name IN ('Satış kampanyası','Form kampanyası')").run();
@@ -96,6 +110,10 @@ try {
   mock.state.fail = true; const refused = await a('PATCH', '/campaigns/' + c1.id, { daily_budget: 1 }); mock.state.fail = false;
   ok('Meta reddederse panel değişmez', refused.status === 502 && /en düşük/.test(refused.body.error) && (await metaCamp('Satış kampanyası')).daily_budget === 300);
   await a('PATCH', '/campaigns/' + c1.id, { daily_budget: 250 });
+  ok('reklam seti bütçesi', (await a('PATCH', '/meta/nodes/' + s2.id, { daily_budget: 80 })).status === 200 && mock.state.adsets.s2.daily_budget === '8000' && (await a('GET', '/meta/nodes?level=adset')).body.nodes.find((x) => x.id === s2.id).daily_budget === 80);
+  ok('bütçesiz reklam setinde bütçe yok', (await a('PATCH', '/meta/nodes/' + s1.id, { daily_budget: 80 })).status === 409 && (await a('PATCH', '/meta/nodes/' + a1n.id, { daily_budget: 80 })).status === 409);
+  ok('reklam durdur', (await a('PATCH', '/meta/nodes/' + a1n.id, { status: 'paused' })).status === 200 && mock.state.ads.a1.effective_status === 'PAUSED' && (await b('PATCH', '/meta/nodes/' + a1n.id, { status: 'active' })).status === 404);
+  await a('PATCH', '/meta/nodes/' + a1n.id, { status: 'active' });
   // canlı kurallar
   ok('canlı mod + tavan', (await a('PUT', '/meta/rules', { mode: 'live', budgetCap: 280 })).status === 200);
   clearMetaActions(); let w0 = mock.writes.length; let live = (await a('POST', '/rules-run')).body.done.filter((d) => d.campaign === 'Satış kampanyası');
@@ -151,6 +169,21 @@ try {
   ok('admin olmayan açamaz', (await a('POST', '/admin/businesses', { business: 'X', name: 'X', email: 'x@x.com', password: 'gecici-sifre', planId: 'pro', days: 30 })).status === 403);
   const can = client(); await can('POST', '/auth/login', { email: 'can@c.com', password: 'gecici-sifre' }); const cm = (await can('GET', '/auth/me')).body;
   ok('açılan işletme aktif', cm.subscription.status === 'active' && cm.subscription.planId === 'pro' && cm.subscription.daysLeft === 365 && cm.business.credits === 420 && (await can('GET', '/overview')).body.campaigns.length === 5);
+  // bağlantı sağlığı ve admin araçları
+  const stCan = new URL((await can('POST', '/meta/connect')).body.url).searchParams.get('state'); await cb(can, 'code=iyi-kod&state=' + stCan);
+  db.prepare('UPDATE meta_connections SET expires_at = ?').run(new Date(Date.now() + 3 * 86400000).toISOString());
+  const health = (await can('GET', '/auth/me')).body.meta;
+  ok('bağlantı bitiş uyarısı', health.warn === true && health.daysLeft === 3 && (await adm('GET', '/admin/summary')).body.metaAlerts.some((x) => x.name === 'C Mobilya'));
+  const users = (await adm('GET', '/admin/users')).body.users, canU = users.find((u) => u.email === 'can@c.com');
+  ok('admin şifre sıfırlar', (await a('POST', '/admin/users/' + canU.id + '/password', { password: 'yeni-sifre-99' })).status === 403 && (await adm('POST', '/admin/users/' + canU.id + '/password', { password: 'kisa' })).status === 400 && (await adm('POST', '/admin/users/' + canU.id + '/password', { password: 'yeni-sifre-99' })).status === 200);
+  const can2 = client();
+  ok('eski oturum ve şifre geçersiz', (await can('GET', '/auth/me')).status === 401 && (await can2('POST', '/auth/login', { email: 'can@c.com', password: 'gecici-sifre' })).status === 401 && (await can2('POST', '/auth/login', { email: 'can@c.com', password: 'yeni-sifre-99' })).status === 200);
+  const cBiz = (await adm('GET', '/admin/businesses')).body.businesses.find((x) => x.name === 'C Mobilya');
+  ok('silme onay ister', (await adm('DELETE', '/admin/businesses/' + cBiz.id, { confirm: 'yanlış' })).status === 400 && (await a('DELETE', '/admin/businesses/' + cBiz.id, { confirm: 'C Mobilya' })).status === 403);
+  ok('işletme silinir', (await adm('DELETE', '/admin/businesses/' + cBiz.id, { confirm: 'C Mobilya' })).status === 200 && !(await adm('GET', '/admin/businesses')).body.businesses.some((x) => x.name === 'C Mobilya')
+    && !(await adm('GET', '/admin/users')).body.users.some((u) => u.email === 'can@c.com') && (await can2('GET', '/auth/me')).status === 401
+    && db.prepare('SELECT COUNT(*) n FROM campaigns WHERE business_id = ?').get(cBiz.id).n === 0 && db.prepare('SELECT COUNT(*) n FROM meta_connections WHERE business_id = ?').get(cBiz.id).n === 0);
+  ok('diğer işletmeler duruyor', (await adm('GET', '/admin/businesses')).body.businesses.length === 2 && (await a('GET', '/overview')).status === 200);
   ok('kayıt defteri', (await adm('GET', '/admin/audit')).body.audit.length > 5);
   ok('şifre değiştir', (await a('PUT', '/account/password', { current: 'gizli-sifre', next: 'yeni-sifre-1' })).status === 200);
   ok('demo sil', (await a('DELETE', '/demo')).status === 200 && (await a('GET', '/overview')).body.campaigns.length === 2);

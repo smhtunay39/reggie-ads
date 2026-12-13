@@ -75,6 +75,16 @@ CREATE TABLE IF NOT EXISTS meta_connections (
   account_id TEXT, account_name TEXT, currency TEXT, expires_at TEXT, connected_at TEXT NOT NULL, last_sync TEXT, last_error TEXT);
 CREATE TABLE IF NOT EXISTS oauth_states (
   state TEXT PRIMARY KEY, business_id INTEGER NOT NULL, user_id INTEGER NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS meta_nodes (
+  id INTEGER PRIMARY KEY, business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE, level TEXT NOT NULL,
+  external_id TEXT NOT NULL, parent_ext TEXT, campaign_id INTEGER REFERENCES campaigns(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, status TEXT NOT NULL, daily_budget REAL NOT NULL DEFAULT 0, UNIQUE (business_id, level, external_id));
+CREATE TABLE IF NOT EXISTS node_metrics (
+  node_id INTEGER NOT NULL REFERENCES meta_nodes(id) ON DELETE CASCADE, day TEXT NOT NULL,
+  spend REAL NOT NULL, revenue REAL NOT NULL, conv INTEGER NOT NULL, clicks INTEGER NOT NULL, impr INTEGER NOT NULL, PRIMARY KEY (node_id, day));
+CREATE TABLE IF NOT EXISTS meta_breakdowns (
+  business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE, kind TEXT NOT NULL, label TEXT NOT NULL,
+  spend REAL NOT NULL, revenue REAL NOT NULL, conv INTEGER NOT NULL, clicks INTEGER NOT NULL, impr INTEGER NOT NULL, PRIMARY KEY (business_id, kind, label));
 CREATE INDEX IF NOT EXISTS idx_campaigns_biz ON campaigns(business_id);
 CREATE INDEX IF NOT EXISTS idx_actions_biz ON actions(business_id, at);
 `);
@@ -85,6 +95,7 @@ const addColumn = (table, name, def) => { if (!db.prepare(`PRAGMA table_info(${t
 addColumn('meta_connections', 'scopes', 'TEXT');
 addColumn('meta_connections', 'rules_mode', "TEXT NOT NULL DEFAULT 'off'");
 addColumn('meta_connections', 'budget_cap', 'REAL');
+addColumn('meta_connections', 'breakdown_sync', 'TEXT');
 db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_campaigns_ext ON campaigns(business_id, source, external_id) WHERE external_id IS NOT NULL');
 
 const now = () => new Date().toISOString();
