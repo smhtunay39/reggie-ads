@@ -1,5 +1,5 @@
 // Uçtan uca API testi: bellekte veritabanı ile sunucuyu açar ve ana akışları dener.
-process.env.DB_FILE = ':memory:'; process.env.ADMIN_EMAIL = 'admin@test.local'; process.env.ADMIN_PASSWORD = 'admin-sifre-1'; process.env.SEO_ALLOW_PRIVATE = '1'; process.env.ALLOW_SIGNUP = '1'; process.env.META_SYNC_DAYS = '30';
+process.env.DB_FILE = ':memory:'; process.env.ADMIN_EMAIL = 'admin@test.local'; process.env.ADMIN_PASSWORD = 'admin-sifre-1'; process.env.SEO_ALLOW_PRIVATE = '1'; process.env.ALLOW_SIGNUP = '1'; process.env.META_SYNC_DAYS = '30'; process.env.META_FULL_EVERY_HOURS = '0';
 import http from 'node:http';
 import assert from 'node:assert/strict';
 import { startMock } from './mock-meta.mjs';
@@ -164,6 +164,15 @@ try {
   mock.created.length = 0; mock.state.failAt = 'adcreatives';
   const broke = await a('POST', '/meta/publish', { ...pub, name: 'Yarım kalan' }); mock.state.failAt = null;
   ok('yarıda kalan kampanya geri alınır', broke.status === 502 && /Reklam içeriği adımında/.test(broke.body.error) && /silindi/.test(broke.body.error) && mock.deleted.length === 1 && !(await metaCamp('Yarım kalan')));
+  // --- İstek sınırı: tam geçmiş günde bir, aradakiler kısa aralık ---
+  const rangeOfLast = () => { const h = mock.ranges[mock.ranges.length - 1]; return Math.round((Date.parse(h.until) - Date.parse(h.since)) / 86400000) + 1; };
+  process.env.META_FULL_EVERY_HOURS = '24';
+  await a('POST', '/meta/sync'); ok('ara eşitleme yalnızca son 7 günü çeker', rangeOfLast() === 7);
+  db.prepare('UPDATE meta_connections SET full_sync = ?').run('2020-01-01T00:00:00.000Z'); await a('POST', '/meta/sync');
+  ok('günde bir tam geçmiş çekilir', mock.ranges.some((r, i) => i >= mock.ranges.length - 4 && Math.round((Date.parse(r.until) - Date.parse(r.since)) / 86400000) + 1 === 30));
+  mock.state.limit = true; const lim = await a('POST', '/meta/sync'); mock.state.limit = false;
+  ok('istek sınırı anlaşılır mesaj verir', lim.status === 429 && /istek sınırına ulaşıldı/.test(lim.body.error));
+  process.env.META_FULL_EVERY_HOURS = '0'; db.prepare("DELETE FROM metrics WHERE campaign_id IN (SELECT id FROM campaigns WHERE source = 'meta')").run(); db.prepare('DELETE FROM node_metrics').run(); await a('POST', '/meta/sync');
   // --- Kreatif kaynağı: mevcut gönderi, katalog; takip ---
   ok('katalog ve ürün setleri', as.catalogs.length === 1 && as.catalogs[0].sets.length === 2 && as.catalogs[0].sets[1].count === 25);
   const fbPosts = (await a('GET', '/meta/posts?page_id=p1&source=fb')).body.posts, igPosts = (await a('GET', '/meta/posts?page_id=p1&source=ig')).body.posts;

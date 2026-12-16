@@ -96,6 +96,7 @@ addColumn('meta_connections', 'scopes', 'TEXT');
 addColumn('meta_connections', 'rules_mode', "TEXT NOT NULL DEFAULT 'off'");
 addColumn('meta_connections', 'budget_cap', 'REAL');
 addColumn('meta_connections', 'breakdown_sync', 'TEXT');
+addColumn('meta_connections', 'full_sync', 'TEXT');
 addColumn('metrics', 'link_clicks', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('node_metrics', 'link_clicks', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('campaigns', 'created_ext', 'TEXT');

@@ -4,7 +4,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 
 export function startMock({ secret = 'sir', port = 0 } = {}) {
-  const hits = [], writes = [], created = [], deleted = [];
+  const hits = [], writes = [], created = [], deleted = [], ranges = [];
   // Testlerin değiştirebildiği durum: verilen izinler, yazma hatası, kampanyaların o anki hali.
   const state = { perms: ['ads_read'], fail: false, failAt: null, seq: 0, campaigns: {
     c1: { name: 'Satış kampanyası', objective: 'OUTCOME_SALES', effective_status: 'ACTIVE', daily_budget: '25000', created_time: '2026-06-23T10:00:00+0300' },
@@ -65,6 +65,7 @@ export function startMock({ secret = 'sir', port = 0 } = {}) {
     if (q.method === 'DELETE' && (state.adsets[cid] || state.ads[cid])) { if (state.adsets[cid]) for (const [i, v] of Object.entries(state.ads)) if (v.adset_id === cid) delete state.ads[i]; delete state.adsets[cid]; delete state.ads[cid]; deleted.push(cid); return j({ success: true }); }
     if (q.method === 'DELETE' && state.campaigns[cid]) { delete state.campaigns[cid]; for (const k of ['adsets', 'ads']) for (const [i, v] of Object.entries(state[k])) if (v.campaign_id === cid) delete state[k][i]; deleted.push(cid); return j({ success: true }); }
     if (p === '/v27.0/me/adaccounts') return j({ data: [{ account_id: '111', name: 'Kafe Hesabı', currency: 'TRY', account_status: 1 }, { account_id: '222', name: 'İkinci Hesap', currency: 'USD', account_status: 1 }] });
+    if (state.limit && p === '/v27.0/act_111/campaigns') return j({ error: { message: '(#17) User request limit reached', code: 17 } }, 400);
     if (p === '/v27.0/act_111/campaigns') {
       if (g('after') === '2') return j({ data: [{ id: 'c3', name: 'Arşivlenmiş', objective: 'OUTCOME_SALES', effective_status: 'ARCHIVED' }] });
       return j({ data: Object.entries(state.campaigns).map(([id, c]) => ({ id, ...c })),
@@ -73,7 +74,7 @@ export function startMock({ secret = 'sir', port = 0 } = {}) {
     if (p === '/v27.0/act_111/adsets') return state.noNodes ? j({ error: { message: 'Simulated adset failure', code: 2 } }, 500) : j({ data: Object.entries(state.adsets).map(([id, c]) => ({ id, ...c })) });
     if (p === '/v27.0/act_111/ads') return j({ data: Object.entries(state.ads).map(([id, c]) => ({ id, ...c })) });
     if (p === '/v27.0/act_111/insights') {
-      const tr = JSON.parse(g('time_range'));
+      const tr = JSON.parse(g('time_range')); ranges.push(tr);
       const row = (extra, spend, impr, clicks, more) => ({ ...extra, spend: String(spend), impressions: String(impr), clicks: String(clicks), ...(more || {}) });
       if (g('breakdowns')) {
         const B = {
@@ -95,7 +96,7 @@ export function startMock({ secret = 'sir', port = 0 } = {}) {
     if (p.startsWith('/v27.0/act_222/')) return j({ data: [] });
     j({ error: { message: 'Bilinmeyen yol: ' + p } }, 404);
   }).listen(port);
-  return { srv, hits, writes, created, deleted, state, base: () => 'http://127.0.0.1:' + srv.address().port };
+  return { srv, hits, writes, created, deleted, ranges, state, base: () => 'http://127.0.0.1:' + srv.address().port };
 }
 
 if (process.argv[1] && process.argv[1].endsWith('mock-meta.mjs')) { const m = startMock({ port: Number(process.argv[2]) || 4999 }); if (process.env.MOCK_PERMS) m.state.perms = process.env.MOCK_PERMS.split(','); m.srv.on('listening', () => console.log('sahte Meta: ' + m.base())); }

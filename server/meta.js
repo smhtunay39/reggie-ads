@@ -32,7 +32,9 @@ function open(sealed) {
   }
 }
 
-class MetaError extends Error { constructor(message, code) { super(message); this.status = 502; this.code = code; } }
+// Meta'nın istek sınırı (kod 4, 17, 32, 613) kendiliğinden açılır; kullanıcıya bunu söyleyen bir mesaj verilir.
+const LIMIT_MSG = 'Meta istek sınırına ulaşıldı. Meta kısa süreliğine yeni istek kabul etmiyor; genelde bir saat içinde kendiliğinden düzelir.';
+class MetaError extends Error { constructor(message, code) { const lim = [4, 17, 32, 613].includes(code) || /request limit|too many calls/i.test(message); super(lim ? LIMIT_MSG : message); this.status = lim ? 429 : 502; this.code = code; } }
 async function call(url) {
   let res;
   try { res = await fetch(url, { signal: AbortSignal.timeout(25000) }); } catch { throw new MetaError('Meta sunucusuna ulaşılamadı.'); }
@@ -116,12 +118,15 @@ const BREAKDOWN_EVERY_HOURS = 6;
 const pick = (list, types) => { for (const t of types) { const a = (list || []).find((x) => x.action_type === t); if (a) return Number(a.value) || 0; } return 0; };
 
 // Seçili reklam hesabının kampanyalarını ve son 30 günün günlük rakamlarını panele yazar.
-async function sync(bid) {
+// Meta'nın istek sınırını zorlamamak için tam geçmiş (DAYS gün) günde bir kez çekilir; aradaki eşitlemeler
+// yalnızca son 7 günü, kampanya yayınlamadan sonraki hafif eşitleme son 3 günü yeniler.
+async function sync(bid, opts = {}) {
   const c = conn(bid);
   if (!c || !c.account_id) throw Object.assign(new Error('Önce bir reklam hesabı seç.'), { status: 409 });
   try {
     const accessToken = open(c.token_enc), acct = '/act_' + c.account_id;
-    const since = dayOf(DAYS - 1), until = dayOf(0);
+    const full = !opts.light && (opts.full || !c.full_sync || c.full_sync <= new Date(Date.now() - (process.env.META_FULL_EVERY_HOURS === undefined ? 24 : Number(process.env.META_FULL_EVERY_HOURS)) * 3600000).toISOString());
+    const since = dayOf((opts.light ? 3 : full ? DAYS : 7) - 1), until = dayOf(0);
     const [camps, rows] = await Promise.all([
       graphAll(acct + '/campaigns', { fields: 'id,name,objective,effective_status,daily_budget,created_time', limit: '200' }, accessToken),
       graphAll(acct + '/insights', { level: 'campaign', time_increment: '1', time_range: JSON.stringify({ since, until }), fields: 'campaign_id,' + METRIC_FIELDS, limit: '500' }, accessToken),
@@ -149,11 +154,12 @@ async function sync(bid) {
       }
       campaignIds = byExt;
       db.prepare('UPDATE meta_connections SET last_sync = ?, last_error = NULL WHERE business_id = ?').run(now(), bid);
+      if (full) db.prepare('UPDATE meta_connections SET full_sync = ? WHERE business_id = ?').run(now(), bid);
     });
     // Reklam setleri, reklamlar ve kırılımlar ek bilgidir: biri çekilemezse kampanya eşitlemesi yine başarılı sayılır.
     const extra = { adsets: 0, ads: 0, warning: null };
     try { Object.assign(extra, await syncNodes(bid, accessToken, acct, { since, until }, campaignIds)); } catch (e) { extra.warning = 'Reklam setleri çekilemedi: ' + e.message; }
-    if (!c.breakdown_sync || c.breakdown_sync < new Date(Date.now() - BREAKDOWN_EVERY_HOURS * 3600000).toISOString()) {
+    if (!opts.light && (!c.breakdown_sync || c.breakdown_sync < new Date(Date.now() - BREAKDOWN_EVERY_HOURS * 3600000).toISOString())) {
       try { await syncBreakdowns(bid, accessToken, acct, { since: dayOf(29), until }); } catch (e) { extra.warning = extra.warning || 'Kırılımlar çekilemedi: ' + e.message; }
     }
     if (extra.warning) db.prepare('UPDATE meta_connections SET last_error = ? WHERE business_id = ?').run(extra.warning.slice(0, 300), bid);
@@ -247,7 +253,7 @@ r.get('/callback', wrap(async (req, res) => {
     // Yönetme izni geri alındıysa canlı kural modu da kapanır.
     if (!granted.split(',').includes('ads_management')) db.prepare("UPDATE meta_connections SET rules_mode = CASE WHEN rules_mode = 'live' THEN 'dry' ELSE rules_mode END WHERE business_id = ?").run(req.business.id);
     audit(req.user.id, req.business.id, 'meta_bagla', me.name || '');
-    if (sel) await sync(req.business.id).catch(() => {});
+    if (sel) await sync(req.business.id, { full: !keep }).catch(() => {});
     back(sel ? 'ok' : 'hesap');
   } catch (e) { console.error('[meta] bağlantı: ' + e.message); back('hata'); }
 }));
@@ -285,7 +291,7 @@ r.post('/account', requireOwner, requireWritable, wrap(async (req, res) => {
   // Hesap değişirse önceki hesabın kampanyaları silinir ki rakamlar karışmasın.
   if (c.account_id && c.account_id !== a.id) { db.prepare("DELETE FROM campaigns WHERE business_id = ? AND source = 'meta'").run(req.business.id); db.prepare('DELETE FROM meta_breakdowns WHERE business_id = ?').run(req.business.id); }
   db.prepare('UPDATE meta_connections SET account_id = ?, account_name = ?, currency = ?, last_sync = NULL, breakdown_sync = NULL WHERE business_id = ?').run(a.id, a.name, a.currency, req.business.id);
-  res.json(await sync(req.business.id));
+  res.json(await sync(req.business.id, { full: true }));
 }));
 
 // Kuralların Meta kampanyalarına nasıl uygulanacağı: off | dry | live, ve isteğe bağlı günlük bütçe tavanı.
@@ -477,7 +483,7 @@ r.post('/publish', requireOwner, requireWritable, wrap(async (req, res) => {
     fail(e.status === 400 ? 400 : 502, step + ' adımında durdu. ' + e.message + devMode + (campaignId ? (cleaned ? ' Yarım kalan kampanya Meta\'dan silindi.' : ' Yarım kalan kampanya Meta\'da kapalı olarak kaldı; Reklam Yöneticisi\'nden silebilirsin.') : ''));
   }
   audit(req.user.id, req.business.id, 'meta_yayin', name);
-  await sync(req.business.id).catch(() => {});
+  await sync(req.business.id, { light: true }).catch(() => {});
   const row = db.prepare("SELECT id FROM campaigns WHERE business_id = ? AND external_id = ?").get(req.business.id, String(campaignId));
   res.json({ ok: true, id: row ? row.id : null, name });
 }));
