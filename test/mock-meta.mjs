@@ -41,6 +41,8 @@ export function startMock({ secret = 'sir', port = 0 } = {}) {
     }
     // Yayınlama: yeni kampanya, reklam seti, görsel, kreatif, reklam
     if (p === '/v27.0/me/accounts') return j({ data: [{ id: 'p1', name: 'Kafe Sayfası', instagram_business_account: { id: 'ig1', username: 'kafe' } }, { id: 'p2', name: 'İkinci Sayfa' }] });
+    if (p === '/v27.0/act_111/promote_pages') return j({ data: [{ id: 'p3', name: 'Portföy Sayfası' }, { id: 'p1', name: 'Kafe Sayfası' }] });
+    if (p === '/v27.0/act_111/instagram_accounts') return j({ data: [{ id: 'ig1', username: 'kafe' }, { id: 'ig9', username: 'diger' }] });
     if (p === '/v27.0/act_111/adspixels') return j({ data: [{ id: 'px1', name: 'Site pikseli' }] });
     const made = /^\/v27\.0\/act_111\/(campaigns|adsets|adimages|adcreatives|ads)$/.exec(p);
     if (q.method === 'POST' && made) {

@@ -56,7 +56,7 @@ try {
   Object.assign(process.env, { META_APP_ID: 'app1', META_APP_SECRET: 'sir', APP_URL: 'https://ads.test', META_GRAPH_URL: mock.base(), META_DIALOG_URL: mock.base() });
   ok('üye bağlayamaz', (await ece('POST', '/meta/connect')).status === 403);
   const dlg = new URL((await a('POST', '/meta/connect')).body.url);
-  ok('giriş adresi', dlg.pathname === '/v27.0/dialog/oauth' && dlg.searchParams.get('client_id') === 'app1' && dlg.searchParams.get('scope') === 'ads_read,ads_management,pages_show_list,pages_read_engagement' && dlg.searchParams.get('redirect_uri') === 'https://ads.test/api/meta/callback');
+  ok('giriş adresi', dlg.pathname === '/v27.0/dialog/oauth' && dlg.searchParams.get('client_id') === 'app1' && dlg.searchParams.get('scope') === 'ads_read,ads_management,pages_show_list,pages_read_engagement,business_management' && dlg.searchParams.get('redirect_uri') === 'https://ads.test/api/meta/callback');
   ok('uydurma state reddi', (await cb(a, 'code=iyi-kod&state=uydurma')).endsWith('meta=gecersiz'));
   const stB = new URL((await a('POST', '/meta/connect')).body.url).searchParams.get('state');
   ok('başka işletme state kullanamaz', (await cb(b, 'code=iyi-kod&state=' + stB)).endsWith('meta=gecersiz') && (await b('GET', '/meta/status')).body.connected === false);
@@ -146,7 +146,7 @@ try {
   ok('sayfa izni olmadan yayın yok', (await a('GET', '/meta/status')).body.canPublish === false && (await a('POST', '/meta/publish', pub)).status === 409 && mock.created.length === 0);
   mock.state.perms = ['ads_read', 'ads_management', 'pages_show_list', 'pages_read_engagement']; await reconnect();
   const as = (await a('GET', '/meta/assets')).body;
-  ok('sayfa ve piksel listesi', as.pages.length === 2 && as.pages[0].instagram.username === 'kafe' && as.pixels[0].id === 'px1');
+  ok('sayfa ve piksel listesi', as.pages.length === 3 && as.pages.find((x) => x.id === 'p3').name === 'Portföy Sayfası' && as.pages.find((x) => x.id === 'p2').instagram === null && as.pages[0].instagram.username === 'kafe' && as.pixels[0].id === 'px1');
   ok('yayın doğrulaması', (await a('POST', '/meta/publish', { ...pub, page_id: 'baskasi' })).status === 400 && (await a('POST', '/meta/publish', { ...pub, pixel_id: '' })).status === 400 && (await a('POST', '/meta/publish', { ...pub, link: 'javascript:alert(1)' })).status === 400
     && (await a('POST', '/meta/publish', { ...pub, image: 'data:text/html;base64,AAAA' })).status === 400 && (await a('POST', '/meta/publish', { ...pub, advantage: true, age_min: 30 })).status === 400 && mock.created.length === 0);
   const done = await a('POST', '/meta/publish', pub), kinds = mock.created.map((x) => x.kind).join(',');

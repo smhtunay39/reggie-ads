@@ -11,7 +11,7 @@ const DIALOG = () => (process.env.META_DIALOG_URL || 'https://www.facebook.com')
 const cfg = () => ({ id: process.env.META_APP_ID || '', secret: process.env.META_APP_SECRET || '', base: (process.env.APP_URL || '').replace(/\/$/, '') });
 const configured = () => { const c = cfg(); return !!(c.id && c.secret && c.base); };
 const redirectUri = () => cfg().base + '/api/meta/callback';
-const SCOPE = 'ads_read,ads_management,pages_show_list,pages_read_engagement';
+const SCOPE = 'ads_read,ads_management,pages_show_list,pages_read_engagement,business_management';
 const DAYS = Math.min(365, Math.max(30, Number(process.env.META_SYNC_DAYS) || 90)); // panelde tutulan günlük geçmiş
 const { period, dayOf } = require('./period');
 
@@ -302,14 +302,26 @@ const OBJECTIVES = {
 const CTAS = ['SHOP_NOW', 'LEARN_MORE', 'ORDER_NOW', 'GET_OFFER', 'SIGN_UP', 'CONTACT_US'];
 const NO_PUBLISH = 'Kampanya yayınlamak için Meta bağlantısında sayfa izni gerekiyor. Entegrasyon ekranından yeniden bağlan.';
 async function assets(c) {
-  const accessToken = open(c.token_enc);
-  const [pages, pixels] = await Promise.all([
-    graphAll('/me/accounts', { fields: 'id,name,instagram_business_account{id,username}', limit: '100' }, accessToken),
-    graphAll('/act_' + c.account_id + '/adspixels', { fields: 'id,name', limit: '100' }, accessToken),
+  const accessToken = open(c.token_enc), acct = '/act_' + c.account_id, PAGE = 'id,name,instagram_business_account{id,username}';
+  // Sayfalar iki yerden gelir: kullanıcının doğrudan yönettikleri ve reklam hesabının tanıtabildikleri
+  // (işletme portföyüne bağlı sayfalar yalnızca ikincisinde görünür). Biri hata verirse diğeri kullanılır.
+  const [mine, promo, igs, pixels] = await Promise.allSettled([
+    graphAll('/me/accounts', { fields: PAGE, limit: '100' }, accessToken),
+    graphAll(acct + '/promote_pages', { fields: PAGE, limit: '100' }, accessToken),
+    graphAll(acct + '/instagram_accounts', { fields: 'id,username', limit: '100' }, accessToken),
+    graphAll(acct + '/adspixels', { fields: 'id,name', limit: '100' }, accessToken),
   ]);
+  if (mine.status === 'rejected' && promo.status === 'rejected') throw mine.reason;
+  const val = (x) => (x.status === 'fulfilled' ? x.value : []), byId = new Map();
+  for (const p of val(mine).concat(val(promo))) {
+    const ig = p.instagram_business_account ? { id: String(p.instagram_business_account.id), username: p.instagram_business_account.username || '' } : null, old = byId.get(String(p.id));
+    byId.set(String(p.id), { id: String(p.id), name: p.name || (old && old.name) || String(p.id), instagram: ig || (old && old.instagram) || null });
+  }
+  // Sayfada Instagram bilgisi gelmediyse ve reklam hesabına bağlı tek bir Instagram hesabı varsa o kullanılır.
+  const only = val(igs).length === 1 ? { id: String(val(igs)[0].id), username: val(igs)[0].username || '' } : null;
   return {
-    pages: pages.map((p) => ({ id: String(p.id), name: p.name || p.id, instagram: p.instagram_business_account ? { id: String(p.instagram_business_account.id), username: p.instagram_business_account.username || '' } : null })),
-    pixels: pixels.map((p) => ({ id: String(p.id), name: p.name || p.id })),
+    pages: [...byId.values()].map((p) => ({ ...p, instagram: p.instagram || only })),
+    pixels: val(pixels).map((p) => ({ id: String(p.id), name: p.name || p.id })),
   };
 }
 async function graphDelete(path, accessToken) {
