@@ -11,7 +11,7 @@ const CAMPAIGNS = [
 ];
 const PRODUCTS = [['Örnek ürün A', 890], ['Örnek ürün B', 420], ['Örnek ürün C', 210], ['Örnek ürün D', 135], ['Örnek ürün E', 95]];
 
-const day = (offset) => new Date(Date.now() - offset * 86400000).toISOString().slice(0, 10);
+const day = require('./period').dayOf;
 
 function seed(businessId) {
   const insC = db.prepare("INSERT INTO campaigns (business_id, platform, name, goal, status, daily_budget, source, created_at) VALUES (?,?,?,?,'active',?,'demo',?)");

@@ -14,27 +14,28 @@ const r = express.Router();
 r.use(requireBusiness);
 const write = requireWritable;
 const bid = (req) => req.business.id;
-const since = (req) => new Date(Date.now() - ((req.query.range === '7' ? 7 : 30) - 1) * 86400000).toISOString().slice(0, 10);
+const { period, dayOf } = require('./period');
 const tl = (n) => Math.round(n).toLocaleString('tr-TR') + ' ₺';
 const x = (n) => n.toFixed(2).replace('.', ',') + 'x';
 
-function campaigns(businessId, from, platform) {
+function campaigns(businessId, p, platform) {
   return db.prepare(`SELECT c.id, c.platform, c.name, c.goal, c.status, c.daily_budget, c.source, c.audience,
       COALESCE(NULLIF((SELECT SUM(n.daily_budget) FROM meta_nodes n WHERE n.campaign_id = c.id AND n.level = 'adset' AND n.status = 'active'), 0),
         (SELECT SUM(n.daily_budget) FROM meta_nodes n WHERE n.campaign_id = c.id AND n.level = 'adset'), 0) adset_budget,
       COALESCE(SUM(m.spend),0) spend, COALESCE(SUM(m.revenue),0) revenue, COALESCE(SUM(m.conv),0) conv, COALESCE(SUM(m.clicks),0) clicks, COALESCE(SUM(m.impr),0) impr
-    FROM campaigns c LEFT JOIN metrics m ON m.campaign_id = c.id AND m.day >= ?
-    WHERE c.business_id = ? ${platform ? 'AND c.platform = ?' : ''} GROUP BY c.id ORDER BY spend DESC, c.id DESC`).all(...[from, businessId].concat(platform ? [platform] : []));
+    FROM campaigns c LEFT JOIN metrics m ON m.campaign_id = c.id AND m.day >= ? AND m.day <= ?
+    WHERE c.business_id = ? ${platform ? 'AND c.platform = ?' : ''} GROUP BY c.id ORDER BY spend DESC, c.id DESC`).all(...[p.from, p.to, businessId].concat(platform ? [platform] : []));
 }
 const own = (req) => db.prepare('SELECT * FROM campaigns WHERE id = ? AND business_id = ?').get(Number(req.params.id), bid(req)) || fail(404, 'Kampanya bulunamadı.');
 
 // ---- Genel bakış ve kampanyalar ----
 r.get('/overview', (req, res) => {
-  const from = since(req);
+  const p = period(req.query);
   res.json({
-    campaigns: campaigns(bid(req), from),
+    period: p,
+    campaigns: campaigns(bid(req), p),
     daily: db.prepare(`SELECT m.day, c.platform, SUM(m.spend) spend, SUM(m.revenue) revenue, SUM(m.clicks) clicks, SUM(m.conv) conv
-      FROM metrics m JOIN campaigns c ON c.id = m.campaign_id WHERE c.business_id = ? AND m.day >= ? GROUP BY m.day, c.platform ORDER BY m.day`).all(bid(req), from),
+      FROM metrics m JOIN campaigns c ON c.id = m.campaign_id WHERE c.business_id = ? AND m.day >= ? AND m.day <= ? GROUP BY m.day, c.platform ORDER BY m.day`).all(bid(req), p.from, p.to),
     feed: db.prepare('SELECT at, campaign_name, rule, action FROM actions WHERE business_id = ? ORDER BY id DESC LIMIT 4').all(bid(req)),
     rulesOn: db.prepare('SELECT COUNT(*) n FROM rules WHERE business_id = ? AND enabled = 1').get(bid(req)).n,
     products: db.prepare('SELECT COUNT(*) n FROM products WHERE business_id = ?').get(bid(req)).n,
@@ -111,11 +112,12 @@ r.post('/rules-run', write, wrap(async (req, res) => res.json({ done: await rule
 
 // ---- Raporlar ----
 r.get('/reports', (req, res) => {
-  const from = since(req), platform = ['Meta', 'Google'].includes(req.query.platform) ? req.query.platform : null;
+  const p = period(req.query), platform = ['Meta', 'Google'].includes(req.query.platform) ? req.query.platform : null;
   res.json({
-    campaigns: campaigns(bid(req), from, platform),
+    period: p,
+    campaigns: campaigns(bid(req), p, platform),
     daily: db.prepare(`SELECT m.day, c.platform, SUM(m.spend) spend, SUM(m.revenue) revenue FROM metrics m JOIN campaigns c ON c.id = m.campaign_id
-      WHERE c.business_id = ? AND m.day >= ? ${platform ? 'AND c.platform = ?' : ''} GROUP BY m.day, c.platform ORDER BY m.day`).all(...[bid(req), from].concat(platform ? [platform] : [])),
+      WHERE c.business_id = ? AND m.day >= ? AND m.day <= ? ${platform ? 'AND c.platform = ?' : ''} GROUP BY m.day, c.platform ORDER BY m.day`).all(...[bid(req), p.from, p.to].concat(platform ? [platform] : [])),
   });
 });
 
@@ -123,7 +125,7 @@ r.get('/reports', (req, res) => {
 const QUESTIONS = { best: 'En iyi kampanyam hangisi?', shift: 'Bütçemi nereye kaydırmalıyım?', summary: 'Son 30 gün nasıl geçti?' };
 r.get('/assistant', (req, res) => res.json({ questions: QUESTIONS, freeText: false }));
 r.post('/assistant', (req, res) => {
-  const list = campaigns(bid(req), new Date(Date.now() - 29 * 86400000).toISOString().slice(0, 10)).filter((c) => c.spend > 0);
+  const list = campaigns(bid(req), { from: dayOf(29), to: dayOf(0) }).filter((c) => c.spend > 0);
   const byRoas = list.slice().sort((a, b) => b.revenue / b.spend - a.revenue / a.spend), best = byRoas[0], worst = byRoas[byRoas.length - 1];
   const sum = (k) => list.reduce((a, c) => a + c[k], 0);
   let answer;

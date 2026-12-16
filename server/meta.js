@@ -12,7 +12,8 @@ const cfg = () => ({ id: process.env.META_APP_ID || '', secret: process.env.META
 const configured = () => { const c = cfg(); return !!(c.id && c.secret && c.base); };
 const redirectUri = () => cfg().base + '/api/meta/callback';
 const SCOPE = 'ads_read,ads_management';
-const DAYS = 30;
+const DAYS = Math.min(365, Math.max(30, Number(process.env.META_SYNC_DAYS) || 90)); // panelde tutulan günlük geçmiş
+const { period, dayOf } = require('./period');
 
 // Erişim anahtarı veritabanında şifreli saklanır (AES-256-GCM). Anahtar TOKEN_KEY'den, yoksa uygulama sırrından türetilir.
 const key = () => crypto.createHash('sha256').update(process.env.TOKEN_KEY || cfg().secret).digest();
@@ -110,7 +111,7 @@ async function sync(bid) {
   if (!c || !c.account_id) throw Object.assign(new Error('Önce bir reklam hesabı seç.'), { status: 409 });
   try {
     const accessToken = open(c.token_enc), acct = '/act_' + c.account_id;
-    const since = new Date(Date.now() - (DAYS - 1) * 86400000).toISOString().slice(0, 10), until = new Date().toISOString().slice(0, 10);
+    const since = dayOf(DAYS - 1), until = dayOf(0);
     const [camps, rows] = await Promise.all([
       graphAll(acct + '/campaigns', { fields: 'id,name,objective,effective_status,daily_budget', limit: '200' }, accessToken),
       graphAll(acct + '/insights', { level: 'campaign', time_increment: '1', time_range: JSON.stringify({ since, until }), fields: 'campaign_id,spend,impressions,clicks,actions,action_values', limit: '500' }, accessToken),
@@ -143,7 +144,7 @@ async function sync(bid) {
     const extra = { adsets: 0, ads: 0, warning: null };
     try { Object.assign(extra, await syncNodes(bid, accessToken, acct, { since, until }, campaignIds)); } catch (e) { extra.warning = 'Reklam setleri çekilemedi: ' + e.message; }
     if (!c.breakdown_sync || c.breakdown_sync < new Date(Date.now() - BREAKDOWN_EVERY_HOURS * 3600000).toISOString()) {
-      try { await syncBreakdowns(bid, accessToken, acct, { since, until }); } catch (e) { extra.warning = extra.warning || 'Kırılımlar çekilemedi: ' + e.message; }
+      try { await syncBreakdowns(bid, accessToken, acct, { since: dayOf(29), until }); } catch (e) { extra.warning = extra.warning || 'Kırılımlar çekilemedi: ' + e.message; }
     }
     if (extra.warning) db.prepare('UPDATE meta_connections SET last_error = ? WHERE business_id = ?').run(extra.warning.slice(0, 300), bid);
     return { campaigns: live.length, rows: rows.length, adsets: extra.adsets, ads: extra.ads, warning: extra.warning };
@@ -293,13 +294,13 @@ r.put('/rules', requireOwner, requireWritable, (req, res) => {
 // Reklam setleri ya da reklamlar, seçilen aralığın rakamlarıyla.
 r.get('/nodes', (req, res) => {
   const level = req.query.level === 'ad' ? 'ad' : 'adset';
-  const from = new Date(Date.now() - ((req.query.range === '7' ? 7 : 30) - 1) * 86400000).toISOString().slice(0, 10);
+  const p = period(req.query);
   res.json({ nodes: db.prepare(`SELECT n.id, n.level, n.name, n.status, n.daily_budget, c.name campaign, p.name adset,
       COALESCE(SUM(m.spend),0) spend, COALESCE(SUM(m.revenue),0) revenue, COALESCE(SUM(m.conv),0) conv, COALESCE(SUM(m.clicks),0) clicks, COALESCE(SUM(m.impr),0) impr
     FROM meta_nodes n JOIN campaigns c ON c.id = n.campaign_id
     LEFT JOIN meta_nodes p ON p.business_id = n.business_id AND p.level = 'adset' AND p.external_id = n.parent_ext AND n.level = 'ad'
-    LEFT JOIN node_metrics m ON m.node_id = n.id AND m.day >= ?
-    WHERE n.business_id = ? AND n.level = ? GROUP BY n.id ORDER BY spend DESC, n.id DESC`).all(from, req.business.id, level) });
+    LEFT JOIN node_metrics m ON m.node_id = n.id AND m.day >= ? AND m.day <= ?
+    WHERE n.business_id = ? AND n.level = ? GROUP BY n.id ORDER BY spend DESC, n.id DESC`).all(p.from, p.to, req.business.id, level) });
 });
 
 // Reklam seti ya da reklamda aç/kapa; reklam setinde günlük bütçe. Önce Meta'ya yazılır.

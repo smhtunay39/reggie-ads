@@ -1,5 +1,5 @@
 // Uçtan uca API testi: bellekte veritabanı ile sunucuyu açar ve ana akışları dener.
-process.env.DB_FILE = ':memory:'; process.env.ADMIN_EMAIL = 'admin@test.local'; process.env.ADMIN_PASSWORD = 'admin-sifre-1'; process.env.SEO_ALLOW_PRIVATE = '1'; process.env.ALLOW_SIGNUP = '1';
+process.env.DB_FILE = ':memory:'; process.env.ADMIN_EMAIL = 'admin@test.local'; process.env.ADMIN_PASSWORD = 'admin-sifre-1'; process.env.SEO_ALLOW_PRIVATE = '1'; process.env.ALLOW_SIGNUP = '1'; process.env.META_SYNC_DAYS = '30';
 import http from 'node:http';
 import assert from 'node:assert/strict';
 import { startMock } from './mock-meta.mjs';
@@ -81,6 +81,12 @@ try {
   const s1 = sets.find((x) => x.name === 'Geniş kitle'), s2 = sets.find((x) => x.name === 'İstanbul 25-45'), a1n = adsL.find((x) => x.name === 'Görsel A');
   ok('reklam setleri', sets.length === 2 && s1.spend === 220.5 && s1.revenue === 1340 && s1.campaign === 'Satış kampanyası' && s2.daily_budget === 50 && s2.status === 'paused');
   ok('reklamlar', adsL.length === 3 && a1n.spend === 180 && a1n.revenue === 1100 && a1n.adset === 'Geniş kitle' && !adsL.some((x) => x.name === 'Silinmiş'));
+  const iso = (off) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Istanbul' }).format(new Date(Date.now() - off * 86400000));
+  const spendOf = async (q) => (await a('GET', '/overview?' + q)).body.campaigns.find((x) => x.name === 'Satış kampanyası').spend;
+  ok('bugün / dün süzgeci', (await spendOf('range=today')) === 120.5 && (await spendOf('range=yesterday')) === 0 && (await spendOf('range=30')) === 220.5);
+  ok('özel tarih aralığı', (await spendOf('from=' + iso(29) + '&to=' + iso(1))) === 100 && (await spendOf('from=' + iso(0) + '&to=' + iso(0))) === 120.5);
+  ok('bozuk tarih son 30 güne düşer', (await spendOf("from=2026-13-99&to=x' OR 1=1")) === 220.5 && (await spendOf('from=' + iso(0) + '&to=' + iso(5))) === 220.5);
+  ok('rapor ve reklam seti aralığı', (await a('GET', '/reports?range=today')).body.daily.every((d) => d.day === iso(0)) && (await a('GET', '/meta/nodes?level=adset&range=yesterday')).body.nodes.find((x) => x.name === 'Geniş kitle').spend === 0);
   ok('aralık süzgeci', (await a('GET', '/meta/nodes?level=adset&range=7')).body.nodes.find((x) => x.name === 'Geniş kitle').spend === 120.5);
   ok('kampanyada reklam seti bütçesi', (await a('GET', '/overview')).body.campaigns.find((c) => c.name === 'Form kampanyası').adset_budget === 50 && (await a('GET', '/overview')).body.campaigns.find((c) => c.name === 'Satış kampanyası').daily_budget === 250);
   const bd = (await a('GET', '/meta/breakdowns')).body.breakdowns;
