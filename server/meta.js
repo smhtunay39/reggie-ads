@@ -259,7 +259,7 @@ r.get('/status', (req, res) => {
   res.json({
     configured: configured(), redirectUri: configured() ? redirectUri() : null, connected: !!c,
     userName: c ? c.user_name : null, account: c && c.account_id ? { id: c.account_id, name: c.account_name, currency: c.currency } : null,
-    canWrite: canWrite(c), canPublish: canPublish(c), rulesMode: ruleOptions(req.business.id).mode, budgetCap: c ? c.budget_cap : null,
+    canWrite: canWrite(c), canPublish: canPublish(c), missing: c ? SCOPE.split(',').filter((x) => !String(c.scopes || '').split(',').includes(x)) : [], rulesMode: ruleOptions(req.business.id).mode, budgetCap: c ? c.budget_cap : null,
     expiresAt: c ? c.expires_at : null, lastSync: c ? c.last_sync : null, lastError: c ? c.last_error : null,
     campaigns: db.prepare("SELECT COUNT(*) n FROM campaigns WHERE business_id = ? AND source = 'meta'").get(req.business.id).n,
     hasDemo: !!db.prepare("SELECT 1 FROM campaigns WHERE business_id = ? AND source = 'demo' LIMIT 1").get(req.business.id),
@@ -344,7 +344,7 @@ async function assets(c) {
   return {
     pages: [...byId.values()].map((p) => ({ ...p, instagram: p.instagram || only })),
     pixels: val(pixels).map((p) => ({ id: String(p.id), name: p.name || p.id })),
-    catalogs: val(cats),
+    catalogs: val(cats), catalogError: cats.status === 'rejected' ? String(cats.reason && cats.reason.message || 'Kataloglar okunamadı.') : null,
   };
 }
 async function graphDelete(path, accessToken) {
@@ -473,7 +473,8 @@ r.post('/publish', requireOwner, requireWritable, wrap(async (req, res) => {
     let cleaned = false;
     if (campaignId) { try { await graphDelete('/' + campaignId, accessToken); cleaned = true; } catch { /* aşağıda bildirilir */ } }
     audit(req.user.id, req.business.id, 'meta_yayin_hata', step + ': ' + String(e.message).slice(0, 200));
-    fail(e.status === 400 ? 400 : 502, step + ' adımında durdu. ' + e.message + (campaignId ? (cleaned ? ' Yarım kalan kampanya Meta\'dan silindi.' : ' Yarım kalan kampanya Meta\'da kapalı olarak kaldı; Reklam Yöneticisi\'nden silebilirsin.') : ''));
+    const devMode = /development mode|geliştirme modunda/i.test(String(e.message)) ? ' Çözüm: Meta geliştirici panelinde Reggie ADS uygulamasını "Canlı" (Live) moda al; adımlar Entegrasyon ekranında yazıyor.' : '';
+    fail(e.status === 400 ? 400 : 502, step + ' adımında durdu. ' + e.message + devMode + (campaignId ? (cleaned ? ' Yarım kalan kampanya Meta\'dan silindi.' : ' Yarım kalan kampanya Meta\'da kapalı olarak kaldı; Reklam Yöneticisi\'nden silebilirsin.') : ''));
   }
   audit(req.user.id, req.business.id, 'meta_yayin', name);
   await sync(req.business.id).catch(() => {});

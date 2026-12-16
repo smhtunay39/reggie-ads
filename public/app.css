@@ -172,7 +172,7 @@ input[type=file] { font: inherit; padding: 10px 0; }
 .linkbtn { border: 0; background: transparent; font: inherit; font-weight: 700; color: inherit; text-align: left; padding: 0; cursor: pointer; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
 .icon { border: 0; background: transparent; min-width: 34px; min-height: 34px; border-radius: 999px; cursor: pointer; font-size: 15px; color: inherit; }
 .icon:hover { background: var(--ground); }
-.icon.danger { color: #B3261E; }
+.icon.danger { color: #B3261E; font-size: 18px; }
 .crumbs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
 .crumbs .pill { display: inline-flex; align-items: center; gap: 4px; }
 
