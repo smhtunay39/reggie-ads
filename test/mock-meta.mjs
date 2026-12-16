@@ -4,9 +4,9 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 
 export function startMock({ secret = 'sir', port = 0 } = {}) {
-  const hits = [], writes = [];
+  const hits = [], writes = [], created = [], deleted = [];
   // Testlerin değiştirebildiği durum: verilen izinler, yazma hatası, kampanyaların o anki hali.
-  const state = { perms: ['ads_read'], fail: false, campaigns: {
+  const state = { perms: ['ads_read'], fail: false, failAt: null, seq: 0, campaigns: {
     c1: { name: 'Satış kampanyası', objective: 'OUTCOME_SALES', effective_status: 'ACTIVE', daily_budget: '25000' },
     c2: { name: 'Form kampanyası', objective: 'OUTCOME_LEADS', effective_status: 'PAUSED' } },
     adsets: { s1: { name: 'Geniş kitle', campaign_id: 'c1', effective_status: 'ACTIVE' }, s2: { name: 'İstanbul 25-45', campaign_id: 'c2', effective_status: 'CAMPAIGN_PAUSED', daily_budget: '5000' } },
@@ -39,6 +39,21 @@ export function startMock({ secret = 'sir', port = 0 } = {}) {
       if (form.get('daily_budget')) { target.daily_budget = form.get('daily_budget'); w.daily_budget = form.get('daily_budget'); }
       writes.push(w); return j({ success: true });
     }
+    // Yayınlama: yeni kampanya, reklam seti, görsel, kreatif, reklam
+    if (p === '/v27.0/me/accounts') return j({ data: [{ id: 'p1', name: 'Kafe Sayfası', instagram_business_account: { id: 'ig1', username: 'kafe' } }, { id: 'p2', name: 'İkinci Sayfa' }] });
+    if (p === '/v27.0/act_111/adspixels') return j({ data: [{ id: 'px1', name: 'Site pikseli' }] });
+    const made = /^\/v27\.0\/act_111\/(campaigns|adsets|adimages|adcreatives|ads)$/.exec(p);
+    if (q.method === 'POST' && made) {
+      const kind = made[1], body = Object.fromEntries(form); delete body.access_token; delete body.appsecret_proof;
+      if (state.failAt === kind) return j({ error: { message: 'Invalid parameter', error_user_msg: 'Meta bu adımı reddetti.', code: 100 } }, 400);
+      const id = 'n' + (++state.seq); created.push({ kind, id, body });
+      if (kind === 'campaigns') state.campaigns[id] = { name: body.name, objective: body.objective, effective_status: body.status, ...(body.daily_budget ? { daily_budget: body.daily_budget } : {}) };
+      if (kind === 'adsets') state.adsets[id] = { name: body.name, campaign_id: body.campaign_id, effective_status: body.status, ...(body.daily_budget ? { daily_budget: body.daily_budget } : {}) };
+      if (kind === 'ads') state.ads[id] = { name: body.name, adset_id: body.adset_id, campaign_id: state.adsets[body.adset_id].campaign_id, effective_status: body.status };
+      if (kind === 'adimages') return j({ images: { bytes: { hash: 'h' + id } } });
+      return j({ id });
+    }
+    if (q.method === 'DELETE' && state.campaigns[cid]) { delete state.campaigns[cid]; for (const k of ['adsets', 'ads']) for (const [i, v] of Object.entries(state[k])) if (v.campaign_id === cid) delete state[k][i]; deleted.push(cid); return j({ success: true }); }
     if (p === '/v27.0/me/adaccounts') return j({ data: [{ account_id: '111', name: 'Kafe Hesabı', currency: 'TRY', account_status: 1 }, { account_id: '222', name: 'İkinci Hesap', currency: 'USD', account_status: 1 }] });
     if (p === '/v27.0/act_111/campaigns') {
       if (g('after') === '2') return j({ data: [{ id: 'c3', name: 'Arşivlenmiş', objective: 'OUTCOME_SALES', effective_status: 'ARCHIVED' }] });
@@ -70,7 +85,7 @@ export function startMock({ secret = 'sir', port = 0 } = {}) {
     if (p.startsWith('/v27.0/act_222/')) return j({ data: [] });
     j({ error: { message: 'Bilinmeyen yol: ' + p } }, 404);
   }).listen(port);
-  return { srv, hits, writes, state, base: () => 'http://127.0.0.1:' + srv.address().port };
+  return { srv, hits, writes, created, deleted, state, base: () => 'http://127.0.0.1:' + srv.address().port };
 }
 
 if (process.argv[1] && process.argv[1].endsWith('mock-meta.mjs')) { const m = startMock({ port: Number(process.argv[2]) || 4999 }); if (process.env.MOCK_PERMS) m.state.perms = process.env.MOCK_PERMS.split(','); m.srv.on('listening', () => console.log('sahte Meta: ' + m.base())); }

@@ -75,6 +75,73 @@ const localDay = (off) => { const d = new Date(Date.now() - off * 86400000); ret
 const statusFilter = (key, list) => { const [cur, html] = tabs(key, ['Tümü', 'Aktif', 'Pasif']); return [cur === 'Tümü' ? list : list.filter((q) => (q.status === 'active') === (cur === 'Aktif')), html]; };
 const newCampaign = (draft) => { S.draft = draft || {}; go('#/panel/new'); };
 
+// ---------- Meta'da kampanya yayınlama sihirbazı (Kampanya -> Reklam seti -> Reklam) ----------
+const PUB_STEPS = ['Kampanya', 'Reklam seti', 'Reklam'];
+const PUB_GOALS = [['sales', 'Satış'], ['traffic', 'Trafik'], ['awareness', 'Bilinirlik']];
+const PUB_CTAS = { SHOP_NOW: 'Alışveriş yap', LEARN_MORE: 'Daha fazla bilgi', ORDER_NOW: 'Sipariş ver', GET_OFFER: 'Teklifi al', SIGN_UP: 'Kaydol', CONTACT_US: 'Bize ulaşın' };
+const pubGrab = () => { const f = app.querySelector('form.f'); if (f) Object.assign(S.pub.v, Object.fromEntries(new FormData(f))); delete S.pub.v.file; };
+// Seçilen görsel tarayıcıda küçültülür: en uzun kenar 1440 piksel, yaklaşık 500 KB altı JPEG.
+function pubImage(file) {
+  return new Promise((ok, no) => {
+    if (!file || !/^image\/(jpeg|png)$/.test(file.type)) return no(new Error('JPG ya da PNG bir görsel seç.'));
+    const rd = new FileReader(); rd.onerror = () => no(new Error('Görsel okunamadı.'));
+    rd.onload = () => { const im = new Image(); im.onerror = () => no(new Error('Görsel açılamadı.'));
+      im.onload = () => {
+        if (im.width < 600 || im.height < 600) return no(new Error('Görsel en az 600 × 600 piksel olmalı.'));
+        const k = Math.min(1, 1440 / Math.max(im.width, im.height)), cv = document.createElement('canvas'); cv.width = Math.round(im.width * k); cv.height = Math.round(im.height * k);
+        const cx = cv.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, cv.width, cv.height); cx.drawImage(im, 0, 0, cv.width, cv.height);
+        let out; for (const q of [0.9, 0.82, 0.72, 0.6, 0.45]) { out = cv.toDataURL('image/jpeg', q); if (out.length <= 700000) break; }
+        out.length <= 700000 ? ok({ data: out, w: cv.width, h: cv.height, name: file.name }) : no(new Error('Görsel çok büyük, daha küçük bir dosya dene.'));
+      }; im.src = rd.result; };
+    rd.readAsDataURL(file);
+  });
+}
+async function publishWizard(ms) {
+  if (!S.pub) S.pub = { step: 0, max: 0, image: null, v: { objective: 'sales', budget_level: 'adset', daily_budget: 150, advantage: 'on', age_min: 18, age_max: 65, gender: 'all', cta: 'SHOP_NOW', name: S.draft.name || '' } };
+  const P = S.pub, v = P.v, as = P.assets || (P.assets = await api('GET', '/meta/assets'));
+  const goStep = (i) => () => { pubGrab(); if (i <= P.max) { P.step = i; render(); } };
+  const next = (check) => (vals) => { Object.assign(v, vals); delete v.file; const err = check && check(); if (err) return toast(err, true); P.step++; P.max = Math.max(P.max, P.step); render(); };
+  const back = `<div>${btn('Geri', goStep(P.step - 1), 'ghost sm')}</div>`;
+  const head = `<div class="seg" role="group" aria-label="Adımlar">${PUB_STEPS.map((t, i) => `<button type="button" aria-pressed="${i === P.step}"${i > P.max ? ' disabled' : ''} ${on(goStep(i))}>${i + 1}. ${esc(t)}</button>`).join('')}</div>`;
+  const safe = note('Kampanya Meta\'da kapalı olarak oluşturulur. Sen reklam yöneticisinden açana kadar hiç harcama yapmaz.', '');
+  if (P.step === 0) return head + safe + box({ title: 'Kampanya', desc: ms.account.name, body: form([
+    { name: 'name', label: 'Kampanya adı', value: v.name, ph: 'Örn. Kış sezonu satış' },
+    { name: 'objective', label: 'Kampanya amacı', type: 'radio', value: v.objective, opts: PUB_GOALS },
+    { name: 'budget_level', label: 'Bütçe nerede yönetilsin?', type: 'radio', value: v.budget_level, opts: [['adset', 'Reklam setinde'], ['campaign', 'Kampanyada (Meta setler arasında dağıtır)']] },
+    { name: 'daily_budget', label: 'Günlük bütçe (₺)', type: 'number', value: v.daily_budget },
+  ], 'İlerle', next(() => (!(Number(v.daily_budget) >= 1) ? 'Günlük bütçeyi yaz.' : ''))) + '<p class="small muted">Etkileşim, potansiyel müşteri formu, uygulama ve katalog kampanyaları sonraki aşamada eklenecek.</p>' });
+  if (P.step === 1) {
+    const sales = v.objective === 'sales';
+    if (sales && !as.pixels.length) return head + box({ title: 'Reklam seti', body: note('Bu reklam hesabında piksel bulunamadı. Satış kampanyası için piksel şart; Trafik ya da Bilinirlik amacını seçebilirsin.', 'warn', 'Amaca dön', goStep(0)) });
+    return head + box({ title: 'Reklam seti', desc: 'Kime ve nasıl gösterilecek', body: form([
+      { name: 'adset_name', label: 'Reklam seti adı (isteğe bağlı)', value: v.adset_name || '', required: false, ph: 'Boş bırakılırsa kampanya adından üretilir' },
+    ].concat(sales ? [{ name: 'pixel_id', label: 'Satışları ölçecek piksel', type: 'radio', value: v.pixel_id || as.pixels[0].id, opts: as.pixels.map((x) => [x.id, x.name]) }] : []).concat([
+      { name: 'advantage', label: 'Advantage+ kitle (Meta kitleyi kendisi genişletir)', type: 'radio', value: v.advantage, opts: [['on', 'Açık (önerilen)'], ['off', 'Kapalı, yaş aralığına sadık kal']] },
+      { name: 'age_min', label: 'En düşük yaş', type: 'number', value: v.age_min },
+      { name: 'age_max', label: 'En yüksek yaş (Advantage+ açıkken dikkate alınmaz)', type: 'number', value: v.age_max },
+      { name: 'gender', label: 'Cinsiyet', type: 'radio', value: v.gender, opts: [['all', 'Hepsi'], ['female', 'Kadın'], ['male', 'Erkek']] },
+      { name: 'end_date', label: 'Bitiş tarihi (isteğe bağlı)', type: 'date', value: v.end_date || '', required: false },
+    ]), 'İlerle', next(() => { const lo = Number(v.age_min), hi = Number(v.age_max); return lo < 18 || hi > 65 || lo > hi ? 'Yaş aralığı 18 ile 65 arasında olmalı.' : v.advantage === 'on' && lo > 25 ? 'Advantage+ kitle açıkken en düşük yaş 25\'ten büyük olamaz.' : ''; }), back) +
+      '<p class="small muted">Konum: Türkiye. Yerleşimler Meta tarafından otomatik seçilir. Kayıtlı ve özel kitleler Hedef kitle aşamasında eklenecek.</p>' });
+  }
+  if (!as.pages.length) return head + box({ title: 'Reklam', body: note('Bu Meta kullanıcısının yönettiği bir Facebook sayfası bulunamadı. Reklam bir sayfa adına yayınlanır.', 'warn') });
+  const pick = `<div class="field"><label for="pubfile">Reklam görseli (JPG ya da PNG, en az 600 × 600)</label><input id="pubfile" type="file" name="file" accept="image/jpeg,image/png" ${on(async (file) => { pubGrab(); P.image = await pubImage(file); render(); })}>${P.image ? `<img class="pubprev" alt="Seçilen reklam görseli" src="${esc(P.image.data)}"><span class="small muted">${esc(P.image.name)} · ${P.image.w} × ${P.image.h}</span>` : ''}</div>`;
+  const send = (vals) => { Object.assign(v, vals); delete v.file; if (!P.image) return toast('Reklam görseli seç.', true);
+    const pg = as.pages.find((x) => x.id === v.page_id) || as.pages[0];
+    modal('Meta\'ya gönder', [], 'Kapalı olarak oluştur', async () => {
+      const r = await api('POST', '/meta/publish', { ...v, page_id: pg.id, advantage: v.advantage !== 'off', daily_budget: Number(v.daily_budget), age_min: Number(v.age_min), age_max: Number(v.age_max), image: P.image.data });
+      S.pub = null; S.draft = {}; S.plat = 'Meta'; toast('"' + r.name + '" Meta\'da kapalı olarak oluşturuldu.'); location.hash = '#/panel/ads';
+    }, '"' + v.name + '" · ' + (PUB_GOALS.find((g) => g[0] === v.objective) || [])[1] + ' · günlük ' + tl(Number(v.daily_budget)) + ' · ' + pg.name + (pg.instagram ? ' ve @' + pg.instagram.username : '') + '. Kampanya, reklam seti ve reklam Meta\'da kapalı olarak oluşturulacak; açana kadar harcama olmaz.'); };
+  return head + box({ title: 'Reklam', desc: 'İnsanların göreceği içerik', body: form([
+    { name: 'page_id', label: 'Hangi sayfa adına yayınlansın?', type: 'radio', value: v.page_id || as.pages[0].id, opts: as.pages.map((x) => [x.id, x.name + (x.instagram ? ' · @' + x.instagram.username : ' · Instagram bağlı değil')]) },
+    { name: 'text', label: 'Reklam metni', type: 'area', value: v.text || '', ph: 'Görselin üstünde görünen ana metin' },
+    { name: 'headline', label: 'Başlık', value: v.headline || '', ph: 'Örn. Yeni sezon çoraplar' },
+    { name: 'description', label: 'Açıklama (isteğe bağlı)', value: v.description || '', required: false },
+    { name: 'link', label: 'Tıklayınca gidilecek adres', type: 'url', value: v.link || '', ph: 'https://' },
+    { name: 'cta', label: 'Düğme yazısı', type: 'radio', value: v.cta, opts: as.ctas.map((k) => [k, PUB_CTAS[k] || k]) },
+  ], 'Meta\'ya gönder', send, pick + back) });
+}
+
 // ---------- Panel ekranları ----------
 const SCREENS = {
   async home() {
@@ -137,8 +204,13 @@ const SCREENS = {
   },
 
   async new() {
-    const d = S.draft;
-    return box({ title: 'Tek tıkla kampanya', desc: 'Hedefi ve bütçeyi gir, gerisini panel kursun.', body:
+    const d = S.draft, ms = await api('GET', '/meta/status'), linked = ms.connected && ms.account, owner = S.me.role === 'owner';
+    const [mode, modeTabs] = linked ? tabs('Kampanya türü', ['Meta\'da yayınla', 'Taslak']) : ['Taslak', ''];
+    if (mode !== 'Taslak') {
+      if (!ms.canPublish) return modeTabs + box({ title: 'Meta\'da yayınla', desc: 'Bir izin daha gerekiyor', body: note('Panelden kampanya yayınlamak için Meta\'da sayfa izni de gerekiyor (reklamın hangi Facebook sayfası ve Instagram hesabı adına çıkacağını seçmek için). Tek seferlik yeniden bağlanman yeterli.', 'warn', owner ? 'İzin ver' : '', async () => { location.href = (await api('POST', '/meta/connect')).url; }) });
+      return modeTabs + await publishWizard(ms);
+    }
+    return modeTabs + box({ title: 'Tek tıkla kampanya', desc: 'Hedefi ve bütçeyi gir, gerisini panel kursun.', body:
       note('Panel şimdilik reklam platformlarına yazmıyor: buradan oluşturulan kampanyalar taslak olarak kaydedilir, yayına çıkmaz.', 'warn') +
       form([
         { name: 'name', label: 'Kampanya adı', value: d.name || '', ph: 'Örn. Hafta sonu kampanyası' },
@@ -409,6 +481,7 @@ async function render() {
 // Olaylar tek noktadan dinlenir; her düğme ve form data-on ile kendi işleyicisine bağlanır.
 const run = async (fn, ...a) => { try { await fn(...a); } catch (e) { toast(e.message, true); } };
 document.addEventListener('click', (e) => { const el = e.target.closest('button[data-on]'); if (el) { e.preventDefault(); run(H[el.dataset.on]); } });
-document.addEventListener('submit', (e) => { const f = e.target.closest('form[data-on]'); if (f) { e.preventDefault(); run(H[f.dataset.on], Object.fromEntries(new FormData(f)), f); } });
+document.addEventListener('submit', async (e) => { const f = e.target.closest('form[data-on]'); if (!f) return; e.preventDefault(); if (f.dataset.busy) return; f.dataset.busy = '1'; const b = f.querySelector('button.primary'); if (b) b.disabled = true; try { await run(H[f.dataset.on], Object.fromEntries(new FormData(f)), f); } finally { delete f.dataset.busy; if (b) b.disabled = false; } });
+document.addEventListener('change', (e) => { const el = e.target.closest('input[type=file][data-on]'); if (el && el.files[0]) run(H[el.dataset.on], el.files[0]); });
 window.addEventListener('hashchange', render);
 render();

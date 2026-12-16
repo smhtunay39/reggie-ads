@@ -11,7 +11,7 @@ const DIALOG = () => (process.env.META_DIALOG_URL || 'https://www.facebook.com')
 const cfg = () => ({ id: process.env.META_APP_ID || '', secret: process.env.META_APP_SECRET || '', base: (process.env.APP_URL || '').replace(/\/$/, '') });
 const configured = () => { const c = cfg(); return !!(c.id && c.secret && c.base); };
 const redirectUri = () => cfg().base + '/api/meta/callback';
-const SCOPE = 'ads_read,ads_management';
+const SCOPE = 'ads_read,ads_management,pages_show_list,pages_read_engagement';
 const DAYS = Math.min(365, Math.max(30, Number(process.env.META_SYNC_DAYS) || 90)); // panelde tutulan günlük geçmiş
 const { period, dayOf } = require('./period');
 
@@ -69,6 +69,7 @@ async function graphAll(path, params, accessToken) {
 
 const conn = (bid) => db.prepare('SELECT * FROM meta_connections WHERE business_id = ?').get(bid);
 const canWrite = (c) => !!c && String(c.scopes || '').split(',').includes('ads_management');
+const canPublish = (c) => canWrite(c) && String(c.scopes || '').split(',').includes('pages_show_list');
 const NO_WRITE = 'Meta bağlantısında yönetme izni yok. Entegrasyon ekranından "Yönetme izni ver" ile yeniden bağlan.';
 
 // Kural motorunun Meta kampanyaları için kullanacağı ayarlar. İzin yoksa canlı mod öneri moduna düşer.
@@ -249,7 +250,7 @@ r.get('/status', (req, res) => {
   res.json({
     configured: configured(), redirectUri: configured() ? redirectUri() : null, connected: !!c,
     userName: c ? c.user_name : null, account: c && c.account_id ? { id: c.account_id, name: c.account_name, currency: c.currency } : null,
-    canWrite: canWrite(c), rulesMode: ruleOptions(req.business.id).mode, budgetCap: c ? c.budget_cap : null,
+    canWrite: canWrite(c), canPublish: canPublish(c), rulesMode: ruleOptions(req.business.id).mode, budgetCap: c ? c.budget_cap : null,
     expiresAt: c ? c.expires_at : null, lastSync: c ? c.last_sync : null, lastError: c ? c.last_error : null,
     campaigns: db.prepare("SELECT COUNT(*) n FROM campaigns WHERE business_id = ? AND source = 'meta'").get(req.business.id).n,
     hasDemo: !!db.prepare("SELECT 1 FROM campaigns WHERE business_id = ? AND source = 'demo' LIMIT 1").get(req.business.id),
@@ -290,6 +291,106 @@ r.put('/rules', requireOwner, requireWritable, (req, res) => {
   audit(req.user.id, req.business.id, 'meta_kural_modu', mode + (cap ? ' tavan=' + cap : ''));
   res.json({ ok: true });
 });
+
+// ---- Panelden Meta'ya kampanya yayınlama: kampanya -> reklam seti -> görsel -> kreatif -> reklam ----
+// Her şey KAPALI (PAUSED) oluşturulur; harcama ancak kullanıcı reklam yöneticisinden açınca başlar.
+const OBJECTIVES = {
+  sales: { objective: 'OUTCOME_SALES', goal: 'OFFSITE_CONVERSIONS', pixel: true },
+  traffic: { objective: 'OUTCOME_TRAFFIC', goal: 'LINK_CLICKS' },
+  awareness: { objective: 'OUTCOME_AWARENESS', goal: 'REACH', page: true },
+};
+const CTAS = ['SHOP_NOW', 'LEARN_MORE', 'ORDER_NOW', 'GET_OFFER', 'SIGN_UP', 'CONTACT_US'];
+const NO_PUBLISH = 'Kampanya yayınlamak için Meta bağlantısında sayfa izni gerekiyor. Entegrasyon ekranından yeniden bağlan.';
+async function assets(c) {
+  const accessToken = open(c.token_enc);
+  const [pages, pixels] = await Promise.all([
+    graphAll('/me/accounts', { fields: 'id,name,instagram_business_account{id,username}', limit: '100' }, accessToken),
+    graphAll('/act_' + c.account_id + '/adspixels', { fields: 'id,name', limit: '100' }, accessToken),
+  ]);
+  return {
+    pages: pages.map((p) => ({ id: String(p.id), name: p.name || p.id, instagram: p.instagram_business_account ? { id: String(p.instagram_business_account.id), username: p.instagram_business_account.username || '' } : null })),
+    pixels: pixels.map((p) => ({ id: String(p.id), name: p.name || p.id })),
+  };
+}
+async function graphDelete(path, accessToken) {
+  const q = new URLSearchParams({ access_token: accessToken, appsecret_proof: crypto.createHmac('sha256', cfg().secret).update(accessToken).digest('hex') });
+  await fetch(GRAPH() + path + '?' + q, { method: 'DELETE', signal: AbortSignal.timeout(25000) });
+}
+
+r.get('/assets', wrap(async (req, res) => {
+  const c = conn(req.business.id);
+  if (!c || !c.account_id) fail(409, 'Önce Meta hesabını bağla.');
+  if (!canPublish(c)) fail(409, NO_PUBLISH);
+  res.json({ ...(await assets(c)), currency: c.currency || 'TRY', ctas: CTAS });
+}));
+
+r.post('/publish', requireOwner, requireWritable, wrap(async (req, res) => {
+  const c = conn(req.business.id), b = req.body || {};
+  if (!c || !c.account_id) fail(409, 'Önce Meta hesabını bağla.');
+  if (!canPublish(c)) fail(409, NO_PUBLISH);
+  // --- Doğrulama: Meta'ya tek bir çağrı gitmeden önce her alan kontrol edilir ---
+  const o = OBJECTIVES[b.objective] || fail(400, 'Kampanya amacını seç.');
+  const name = str(b.name, 120) || fail(400, 'Kampanya adını yaz.');
+  const budget = Number(b.daily_budget), cbo = b.budget_level === 'campaign';
+  if (!(budget >= 1) || budget > 100000) fail(400, 'Günlük bütçe 1 ile 100.000 arasında olmalı.');
+  const adv = b.advantage !== false && b.advantage !== 'off';
+  const ageMin = Math.round(Number(b.age_min) || 18), ageMax = Math.round(Number(b.age_max) || 65);
+  if (ageMin < 18 || ageMax > 65 || ageMin > ageMax) fail(400, 'Yaş aralığı 18 ile 65 arasında olmalı.');
+  if (adv && ageMin > 25) fail(400, 'Advantage+ kitle açıkken en düşük yaş 25\'ten büyük olamaz. Yaşı düşür ya da Advantage+ kitleyi kapat.');
+  const gender = { male: [1], female: [2] }[b.gender] || null;
+  let end = null;
+  if (b.end_date) { if (!/^\d{4}-\d{2}-\d{2}$/.test(b.end_date) || b.end_date <= dayOf(0)) fail(400, 'Bitiş tarihi bugünden sonra olmalı.'); end = b.end_date + 'T23:59:00+0300'; }
+  const text = str(b.text, 2000) || fail(400, 'Reklam metnini yaz.'), headline = str(b.headline, 100) || fail(400, 'Başlığı yaz.'), description = str(b.description, 100);
+  let link; try { link = new URL(str(b.link, 500)); } catch { fail(400, 'Geçerli bir site adresi yaz (https:// ile).'); }
+  if (!['http:', 'https:'].includes(link.protocol)) fail(400, 'Site adresi http ya da https ile başlamalı.');
+  const cta = CTAS.includes(b.cta) ? b.cta : 'LEARN_MORE';
+  const m = /^data:image\/(jpeg|png);base64,([A-Za-z0-9+/=]+)$/.exec(String(b.image || '')) || fail(400, 'Reklam görseli seç (JPG ya da PNG).');
+  if (m[2].length > 1300000) fail(400, 'Görsel çok büyük.');
+  // Sayfa ve piksel, bu kullanıcının gerçekten erişebildikleri arasından olmalı.
+  const have = await assets(c);
+  const page = have.pages.find((p) => p.id === String(b.page_id)) || fail(400, 'Reklamın yayınlanacağı Facebook sayfasını seç.');
+  const pixel = o.pixel ? have.pixels.find((p) => p.id === String(b.pixel_id)) || fail(400, 'Satış kampanyası için piksel seç.') : null;
+  const useIg = b.instagram !== false && page.instagram;
+
+  const accessToken = open(c.token_enc), acct = '/act_' + c.account_id, minor = String(Math.round(budget * 100));
+  const post = (path, params) => graphPost(path, params, accessToken);
+  let campaignId = null, step = 'Kampanya';
+  try {
+    const camp = { name, objective: o.objective, status: 'PAUSED', special_ad_categories: '[]' };
+    if (cbo) Object.assign(camp, { daily_budget: minor, bid_strategy: 'LOWEST_COST_WITHOUT_CAP' }); else camp.is_adset_budget_sharing_enabled = 'false';
+    campaignId = (await post(acct + '/campaigns', camp)).id;
+    step = 'Reklam seti';
+    const targeting = { geo_locations: { countries: ['TR'] }, age_min: ageMin, targeting_automation: { advantage_audience: adv ? 1 : 0 } };
+    if (!adv) targeting.age_max = ageMax;
+    if (gender) targeting.genders = gender;
+    const set = { name: str(b.adset_name, 120) || name + ' · reklam seti', campaign_id: campaignId, status: 'PAUSED', billing_event: 'IMPRESSIONS', optimization_goal: o.goal, targeting: JSON.stringify(targeting) };
+    if (!cbo) Object.assign(set, { daily_budget: minor, bid_strategy: 'LOWEST_COST_WITHOUT_CAP' });
+    if (pixel) set.promoted_object = JSON.stringify({ pixel_id: pixel.id, custom_event_type: 'PURCHASE' });
+    else if (o.page) set.promoted_object = JSON.stringify({ page_id: page.id });
+    if (end) set.end_time = end;
+    const adsetId = (await post(acct + '/adsets', set)).id;
+    step = 'Görsel';
+    const img = await post(acct + '/adimages', { bytes: m[2] });
+    const hash = (Object.values(img.images || {})[0] || {}).hash || fail(502, 'Meta görseli kabul etmedi.');
+    step = 'Reklam içeriği';
+    const story = { page_id: page.id, link_data: { image_hash: hash, link: link.href, message: text, name: headline, call_to_action: { type: cta, value: { link: link.href } } } };
+    if (description) story.link_data.description = description;
+    if (useIg) story.instagram_user_id = page.instagram.id;
+    const creativeId = (await post(acct + '/adcreatives', { name: name + ' · içerik', object_story_spec: JSON.stringify(story) })).id;
+    step = 'Reklam';
+    await post(acct + '/ads', { name: str(b.ad_name, 120) || name + ' · reklam', adset_id: adsetId, creative: JSON.stringify({ creative_id: creativeId }), status: 'PAUSED' });
+  } catch (e) {
+    // Yarım kalan kampanya Meta'da bırakılmaz.
+    let cleaned = false;
+    if (campaignId) { try { await graphDelete('/' + campaignId, accessToken); cleaned = true; } catch { /* aşağıda bildirilir */ } }
+    audit(req.user.id, req.business.id, 'meta_yayin_hata', step + ': ' + String(e.message).slice(0, 200));
+    fail(e.status === 400 ? 400 : 502, step + ' adımında durdu. ' + e.message + (campaignId ? (cleaned ? ' Yarım kalan kampanya Meta\'dan silindi.' : ' Yarım kalan kampanya Meta\'da kapalı olarak kaldı; Reklam Yöneticisi\'nden silebilirsin.') : ''));
+  }
+  audit(req.user.id, req.business.id, 'meta_yayin', name);
+  await sync(req.business.id).catch(() => {});
+  const row = db.prepare("SELECT id FROM campaigns WHERE business_id = ? AND external_id = ?").get(req.business.id, String(campaignId));
+  res.json({ ok: true, id: row ? row.id : null, name });
+}));
 
 // Reklam setleri ya da reklamlar, seçilen aralığın rakamlarıyla.
 r.get('/nodes', (req, res) => {

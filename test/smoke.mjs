@@ -56,7 +56,7 @@ try {
   Object.assign(process.env, { META_APP_ID: 'app1', META_APP_SECRET: 'sir', APP_URL: 'https://ads.test', META_GRAPH_URL: mock.base(), META_DIALOG_URL: mock.base() });
   ok('üye bağlayamaz', (await ece('POST', '/meta/connect')).status === 403);
   const dlg = new URL((await a('POST', '/meta/connect')).body.url);
-  ok('giriş adresi', dlg.pathname === '/v27.0/dialog/oauth' && dlg.searchParams.get('client_id') === 'app1' && dlg.searchParams.get('scope') === 'ads_read,ads_management' && dlg.searchParams.get('redirect_uri') === 'https://ads.test/api/meta/callback');
+  ok('giriş adresi', dlg.pathname === '/v27.0/dialog/oauth' && dlg.searchParams.get('client_id') === 'app1' && dlg.searchParams.get('scope') === 'ads_read,ads_management,pages_show_list,pages_read_engagement' && dlg.searchParams.get('redirect_uri') === 'https://ads.test/api/meta/callback');
   ok('uydurma state reddi', (await cb(a, 'code=iyi-kod&state=uydurma')).endsWith('meta=gecersiz'));
   const stB = new URL((await a('POST', '/meta/connect')).body.url).searchParams.get('state');
   ok('başka işletme state kullanamaz', (await cb(b, 'code=iyi-kod&state=' + stB)).endsWith('meta=gecersiz') && (await b('GET', '/meta/status')).body.connected === false);
@@ -140,6 +140,31 @@ try {
   // canlı modda Meta hatası
   await a('PUT', '/meta/rules', { mode: 'live' }); clearMetaActions(); mock.state.fail = true; live = (await a('POST', '/rules-run')).body.done.filter((d) => d.campaign === 'Satış kampanyası'); mock.state.fail = false;
   ok('canlı hata: kayda geçer, panel değişmez', live.length === 1 && live[0].kind === 'error' && (await metaCamp('Satış kampanyası')).daily_budget === 280);
+  // --- Panelden Meta'ya kampanya yayınlama ---
+  const img = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+  const pub = { name: 'Panelden satış', objective: 'sales', budget_level: 'adset', daily_budget: 150, advantage: false, age_min: 25, age_max: 45, gender: 'female', page_id: 'p1', pixel_id: 'px1', text: 'Yeni sezon', headline: 'Çoraplar', link: 'https://ornek.com/urun', cta: 'SHOP_NOW', image: img };
+  ok('sayfa izni olmadan yayın yok', (await a('GET', '/meta/status')).body.canPublish === false && (await a('POST', '/meta/publish', pub)).status === 409 && mock.created.length === 0);
+  mock.state.perms = ['ads_read', 'ads_management', 'pages_show_list', 'pages_read_engagement']; await reconnect();
+  const as = (await a('GET', '/meta/assets')).body;
+  ok('sayfa ve piksel listesi', as.pages.length === 2 && as.pages[0].instagram.username === 'kafe' && as.pixels[0].id === 'px1');
+  ok('yayın doğrulaması', (await a('POST', '/meta/publish', { ...pub, page_id: 'baskasi' })).status === 400 && (await a('POST', '/meta/publish', { ...pub, pixel_id: '' })).status === 400 && (await a('POST', '/meta/publish', { ...pub, link: 'javascript:alert(1)' })).status === 400
+    && (await a('POST', '/meta/publish', { ...pub, image: 'data:text/html;base64,AAAA' })).status === 400 && (await a('POST', '/meta/publish', { ...pub, advantage: true, age_min: 30 })).status === 400 && mock.created.length === 0);
+  const done = await a('POST', '/meta/publish', pub), kinds = mock.created.map((x) => x.kind).join(',');
+  const cSet = mock.created.find((x) => x.kind === 'adsets').body, cCamp = mock.created.find((x) => x.kind === 'campaigns').body, tg = JSON.parse(cSet.targeting), story = JSON.parse(mock.created.find((x) => x.kind === 'adcreatives').body.object_story_spec);
+  ok('yayın sırası', done.status === 200 && kinds === 'campaigns,adsets,adimages,adcreatives,ads');
+  ok('her şey kapalı oluşturulur', mock.created.filter((x) => ['campaigns', 'adsets', 'ads'].includes(x.kind)).every((x) => x.body.status === 'PAUSED'));
+  ok('reklam seti bütçesi ve hedefleme', cCamp.is_adset_budget_sharing_enabled === 'false' && !cCamp.daily_budget && cSet.daily_budget === '15000' && tg.age_min === 25 && tg.age_max === 45 && tg.genders[0] === 2 && tg.targeting_automation.advantage_audience === 0 && tg.geo_locations.countries[0] === 'TR' && JSON.parse(cSet.promoted_object).pixel_id === 'px1');
+  ok('reklam içeriği', story.page_id === 'p1' && story.instagram_user_id === 'ig1' && story.link_data.link === 'https://ornek.com/urun' && story.link_data.call_to_action.type === 'SHOP_NOW' && story.link_data.image_hash.startsWith('h'));
+  const fresh = await metaCamp('Panelden satış');
+  ok('yayınlanan kampanya panele gelir', fresh && fresh.status === 'paused' && fresh.source === 'meta' && done.body.id === fresh.id);
+  mock.created.length = 0;
+  await a('POST', '/meta/publish', { ...pub, name: 'Bütçe kampanyada', budget_level: 'campaign', advantage: true, age_min: 18, objective: 'traffic', pixel_id: '' });
+  const pc2 = mock.created.find((x) => x.kind === 'campaigns').body, ps2 = mock.created.find((x) => x.kind === 'adsets').body, pt2 = JSON.parse(ps2.targeting);
+  ok('kampanya bütçesi ve Advantage+ kitle', pc2.daily_budget === '15000' && pc2.objective === 'OUTCOME_TRAFFIC' && !ps2.daily_budget && ps2.optimization_goal === 'LINK_CLICKS' && !ps2.promoted_object && pt2.targeting_automation.advantage_audience === 1 && pt2.age_max === undefined);
+  mock.created.length = 0; mock.state.failAt = 'adcreatives';
+  const broke = await a('POST', '/meta/publish', { ...pub, name: 'Yarım kalan' }); mock.state.failAt = null;
+  ok('yarıda kalan kampanya geri alınır', broke.status === 502 && /Reklam içeriği adımında/.test(broke.body.error) && /silindi/.test(broke.body.error) && mock.deleted.length === 1 && !(await metaCamp('Yarım kalan')));
+  ok('üye yayınlayamaz', (await b('POST', '/meta/publish', pub)).status === 409);
   mock.state.perms = ['ads_read']; await reconnect();
   ok('izin geri alınınca canlı mod kapanır', (await a('GET', '/meta/status')).body.canWrite === false && (await a('GET', '/meta/status')).body.rulesMode === 'dry');
   await a('PUT', '/rules/o1', { enabled: false }); await a('PUT', '/rules/a2', { enabled: true });
