@@ -165,6 +165,21 @@ try {
   const broke = await a('POST', '/meta/publish', { ...pub, name: 'Yarım kalan' }); mock.state.failAt = null;
   ok('yarıda kalan kampanya geri alınır', broke.status === 502 && /Reklam içeriği adımında/.test(broke.body.error) && /silindi/.test(broke.body.error) && mock.deleted.length === 1 && !(await metaCamp('Yarım kalan')));
   ok('üye yayınlayamaz', (await b('POST', '/meta/publish', pub)).status === 409);
+  // --- Yeniden adlandırma, silme, ek sütunlar, kampanyaya göre süzme ---
+  const rsc = await metaCamp('Satış kampanyası');
+  ok('oluşturulma tarihi ve bağlantı tıklaması', rsc.created === '2026-06-23' && rsc.link_clicks === 61);
+  const setsOf = async (q) => (await a('GET', '/meta/nodes?level=' + q)).body.nodes;
+  ok('kampanyaya göre reklam setleri', (await setsOf('adset&campaign=' + rsc.id)).every((x) => x.campaign_id === rsc.id) && (await setsOf('adset&campaign=' + rsc.id)).length < (await setsOf('adset')).length);
+  const rs1 = (await setsOf('adset')).find((x) => x.name === 'Geniş kitle');
+  ok('reklam setine göre reklamlar', (await setsOf('ad&adset=' + rs1.id)).length === 2);
+  ok('kampanya adı Meta\'da değişir', (await a('PATCH', '/campaigns/' + rsc.id, { name: 'Satış kampanyası v2' })).status === 200 && mock.state.campaigns.c1.name === 'Satış kampanyası v2' && (await a('PATCH', '/campaigns/' + rsc.id, { name: '  ' })).status === 400);
+  await a('PATCH', '/campaigns/' + rsc.id, { name: 'Satış kampanyası' });
+  ok('reklam seti adı Meta\'da değişir', (await a('PATCH', '/meta/nodes/' + rs1.id, { name: 'Geniş kitle 2' })).status === 200 && mock.state.adsets.s1.name === 'Geniş kitle 2');
+  await a('PATCH', '/meta/nodes/' + rs1.id, { name: 'Geniş kitle' });
+  const pubC = await metaCamp('Panelden satış'), pubSet = (await setsOf('adset&campaign=' + pubC.id))[0], delBefore = mock.deleted.length;
+  ok('başka işletme Meta kaydını silemez', (await b('DELETE', '/campaigns/' + pubC.id)).status === 404 && (await b('DELETE', '/meta/nodes/' + pubSet.id)).status === 404);
+  ok('reklam seti silinir, reklamları da gider', (await a('DELETE', '/meta/nodes/' + pubSet.id)).status === 200 && mock.deleted.length === delBefore + 1 && (await setsOf('ad&campaign=' + pubC.id)).length === 0);
+  ok('kampanya Meta\'dan silinir', (await a('DELETE', '/campaigns/' + pubC.id)).status === 200 && !(await metaCamp('Panelden satış')) && !Object.values(mock.state.campaigns).some((x) => x.name === 'Panelden satış'));
   mock.state.perms = ['ads_read']; await reconnect();
   ok('izin geri alınınca canlı mod kapanır', (await a('GET', '/meta/status')).body.canWrite === false && (await a('GET', '/meta/status')).body.rulesMode === 'dry');
   await a('PUT', '/rules/o1', { enabled: false }); await a('PUT', '/rules/a2', { enabled: true });

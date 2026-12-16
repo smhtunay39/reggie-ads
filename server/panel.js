@@ -19,7 +19,7 @@ const tl = (n) => Math.round(n).toLocaleString('tr-TR') + ' ₺';
 const x = (n) => n.toFixed(2).replace('.', ',') + 'x';
 
 function campaigns(businessId, p, platform) {
-  return db.prepare(`SELECT c.id, c.platform, c.name, c.goal, c.status, c.daily_budget, c.source, c.audience,
+  return db.prepare(`SELECT c.id, c.platform, c.name, c.goal, c.status, c.daily_budget, c.source, c.audience, COALESCE(c.created_ext, substr(c.created_at, 1, 10)) created, COALESCE(SUM(m.link_clicks),0) link_clicks,
       COALESCE(NULLIF((SELECT SUM(n.daily_budget) FROM meta_nodes n WHERE n.campaign_id = c.id AND n.level = 'adset' AND n.status = 'active'), 0),
         (SELECT SUM(n.daily_budget) FROM meta_nodes n WHERE n.campaign_id = c.id AND n.level = 'adset'), 0) adset_budget,
       COALESCE(SUM(m.spend),0) spend, COALESCE(SUM(m.revenue),0) revenue, COALESCE(SUM(m.conv),0) conv, COALESCE(SUM(m.clicks),0) clicks, COALESCE(SUM(m.impr),0) impr
@@ -72,11 +72,13 @@ r.patch('/campaigns/:id', write, wrap(async (req, res) => {
     if (!(b > 0) || b > 1000000) fail(400, 'Geçersiz bütçe.');
     change.daily_budget = b;
   }
+  if (req.body.name !== undefined) change.name = str(req.body.name, 120) || fail(400, 'İsim boş olamaz.');
   if (c.source === 'meta') for (const k of Object.keys(change)) await meta.apply(bid(req), c, { [k]: change[k] });
   if (change.status) db.prepare('UPDATE campaigns SET status = ? WHERE id = ?').run(change.status, c.id);
   if (change.daily_budget !== undefined) db.prepare('UPDATE campaigns SET daily_budget = ? WHERE id = ?').run(change.daily_budget, c.id);
+  if (change.name) db.prepare('UPDATE campaigns SET name = ? WHERE id = ?').run(change.name, c.id);
   if (Object.keys(change).length) audit(req.user.id, bid(req), c.source === 'meta' ? 'meta_kampanya_degistir' : 'kampanya_degistir',
-    c.name + ': ' + [change.status && 'durum ' + c.status + ' → ' + change.status, change.daily_budget !== undefined && 'bütçe ' + c.daily_budget + ' → ' + change.daily_budget].filter(Boolean).join(', '));
+    c.name + ': ' + [change.status && 'durum ' + c.status + ' → ' + change.status, change.daily_budget !== undefined && 'bütçe ' + c.daily_budget + ' → ' + change.daily_budget, change.name && 'yeni ad ' + change.name].filter(Boolean).join(', '));
   res.json({ ok: true });
 }));
 
@@ -87,7 +89,17 @@ r.post('/campaigns/:id/duplicate', write, (req, res) => {
   res.json({ ok: true });
 });
 
-r.delete('/campaigns/:id', write, (req, res) => { const c = own(req); if (c.source === 'meta') fail(409, 'Meta kampanyaları panelden silinemez; Meta Reklam Yöneticisi\'nden silebilirsin.'); db.prepare('DELETE FROM campaigns WHERE id = ?').run(c.id); res.json({ ok: true }); });
+// Meta kampanyası önce Meta'dan silinir (yalnızca işletme sahibi); başarılıysa panelden de kalkar.
+r.delete('/campaigns/:id', write, wrap(async (req, res) => {
+  const c = own(req);
+  if (c.source === 'meta') {
+    if (req.role !== 'owner') fail(403, 'Meta kampanyasını yalnızca işletme sahibi silebilir.');
+    await meta.remove(bid(req), c);
+    audit(req.user.id, bid(req), 'meta_kampanya_sil', c.name);
+  }
+  db.prepare('DELETE FROM campaigns WHERE id = ?').run(c.id);
+  res.json({ ok: true });
+}));
 
 // ---- Otomatik kurallar ----
 r.get('/rules', (req, res) => {

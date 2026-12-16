@@ -7,7 +7,7 @@ export function startMock({ secret = 'sir', port = 0 } = {}) {
   const hits = [], writes = [], created = [], deleted = [];
   // Testlerin değiştirebildiği durum: verilen izinler, yazma hatası, kampanyaların o anki hali.
   const state = { perms: ['ads_read'], fail: false, failAt: null, seq: 0, campaigns: {
-    c1: { name: 'Satış kampanyası', objective: 'OUTCOME_SALES', effective_status: 'ACTIVE', daily_budget: '25000' },
+    c1: { name: 'Satış kampanyası', objective: 'OUTCOME_SALES', effective_status: 'ACTIVE', daily_budget: '25000', created_time: '2026-06-23T10:00:00+0300' },
     c2: { name: 'Form kampanyası', objective: 'OUTCOME_LEADS', effective_status: 'PAUSED' } },
     adsets: { s1: { name: 'Geniş kitle', campaign_id: 'c1', effective_status: 'ACTIVE' }, s2: { name: 'İstanbul 25-45', campaign_id: 'c2', effective_status: 'CAMPAIGN_PAUSED', daily_budget: '5000' } },
     ads: { a1: { name: 'Görsel A', adset_id: 's1', campaign_id: 'c1', effective_status: 'ACTIVE' }, a2: { name: 'Video B', adset_id: 's1', campaign_id: 'c1', effective_status: 'PAUSED' }, a3: { name: 'Form reklamı', adset_id: 's2', campaign_id: 'c2', effective_status: 'CAMPAIGN_PAUSED' }, a4: { name: 'Silinmiş', adset_id: 's1', campaign_id: 'c1', effective_status: 'DELETED' } } };
@@ -36,6 +36,7 @@ export function startMock({ secret = 'sir', port = 0 } = {}) {
       if (!state.perms.includes('ads_management')) return j({ error: { message: '(#200) Requires ads_management permission', code: 200 } }, 403);
       if (state.fail) return j({ error: { message: 'Invalid parameter', error_user_msg: 'Bütçe izin verilen en düşük tutarın altında.', code: 100 } }, 400);
       const w = { id: cid }; if (form.get('status')) { target.effective_status = form.get('status'); w.status = form.get('status'); }
+      if (form.get('name')) { target.name = form.get('name'); w.name = form.get('name'); }
       if (form.get('daily_budget')) { target.daily_budget = form.get('daily_budget'); w.daily_budget = form.get('daily_budget'); }
       writes.push(w); return j({ success: true });
     }
@@ -55,6 +56,7 @@ export function startMock({ secret = 'sir', port = 0 } = {}) {
       if (kind === 'adimages') return j({ images: { bytes: { hash: 'h' + id } } });
       return j({ id });
     }
+    if (q.method === 'DELETE' && (state.adsets[cid] || state.ads[cid])) { if (state.adsets[cid]) for (const [i, v] of Object.entries(state.ads)) if (v.adset_id === cid) delete state.ads[i]; delete state.adsets[cid]; delete state.ads[cid]; deleted.push(cid); return j({ success: true }); }
     if (q.method === 'DELETE' && state.campaigns[cid]) { delete state.campaigns[cid]; for (const k of ['adsets', 'ads']) for (const [i, v] of Object.entries(state[k])) if (v.campaign_id === cid) delete state[k][i]; deleted.push(cid); return j({ success: true }); }
     if (p === '/v27.0/me/adaccounts') return j({ data: [{ account_id: '111', name: 'Kafe Hesabı', currency: 'TRY', account_status: 1 }, { account_id: '222', name: 'İkinci Hesap', currency: 'USD', account_status: 1 }] });
     if (p === '/v27.0/act_111/campaigns') {
@@ -80,7 +82,7 @@ export function startMock({ secret = 'sir', port = 0 } = {}) {
       if (g('level') === 'adset') return j({ data: [row({ adset_id: 's1', date_start: tr.until }, 120.5, 4000, 90, buy(6, 840)), row({ adset_id: 's1', date_start: tr.since }, 100, 3000, 70, buy(4, 500)), row({ adset_id: 's2', date_start: tr.until }, 50, 1000, 20, { actions: [{ action_type: 'lead', value: '5' }] })] });
       if (g('level') === 'ad') return j({ data: [row({ ad_id: 'a1', date_start: tr.until }, 80, 2600, 60, buy(4, 600)), row({ ad_id: 'a2', date_start: tr.until }, 40.5, 1400, 30, buy(2, 240)), row({ ad_id: 'a1', date_start: tr.since }, 100, 3000, 70, buy(4, 500)), row({ ad_id: 'a3', date_start: tr.until }, 50, 1000, 20, { actions: [{ action_type: 'lead', value: '5' }] })] });
       return j({ data: [
-        { campaign_id: 'c1', date_start: tr.until, spend: '120.50', impressions: '4000', clicks: '90', actions: [{ action_type: 'link_click', value: '90' }, { action_type: 'omni_purchase', value: '6' }], action_values: [{ action_type: 'omni_purchase', value: '840.00' }] },
+        { campaign_id: 'c1', date_start: tr.until, spend: '120.50', impressions: '4000', clicks: '90', inline_link_clicks: '61', actions: [{ action_type: 'link_click', value: '90' }, { action_type: 'omni_purchase', value: '6' }], action_values: [{ action_type: 'omni_purchase', value: '840.00' }] },
         { campaign_id: 'c1', date_start: tr.since, spend: '100', impressions: '3000', clicks: '70', actions: [{ action_type: 'purchase', value: '4' }], action_values: [{ action_type: 'purchase', value: '500' }] },
         { campaign_id: 'c2', date_start: tr.until, spend: '50', impressions: '1000', clicks: '20', actions: [{ action_type: 'lead', value: '5' }] }] });
     }
