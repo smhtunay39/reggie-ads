@@ -175,3 +175,10 @@ input[type=file] { font: inherit; padding: 10px 0; }
 .icon.danger { color: #B3261E; }
 .crumbs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
 .crumbs .pill { display: inline-flex; align-items: center; gap: 4px; }
+
+.flabel { font-size: 14px; font-weight: 700; }
+.posts { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; max-height: 520px; overflow: auto; padding: 4px; }
+.post { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 2px solid var(--line); border-radius: 20px; background: #fff; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+.post.sel { border-color: var(--violet); box-shadow: 0 0 0 3px var(--soft); }
+.post img, .post .noimg { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 14px; background: var(--ground); display: flex; align-items: center; justify-content: center; font-size: 13px; }
+.post .cap { font-size: 13px; font-weight: 600; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }

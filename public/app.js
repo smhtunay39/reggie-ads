@@ -125,21 +125,44 @@ async function publishWizard(ms) {
       '<p class="small muted">Konum: Türkiye. Yerleşimler Meta tarafından otomatik seçilir. Kayıtlı ve özel kitleler Hedef kitle aşamasında eklenecek.</p>' });
   }
   if (!as.pages.length) return head + box({ title: 'Reklam', body: note('Meta bu bağlantı için hiç Facebook sayfası göstermedi. Yeniden bağlanırken Meta izin ekranında reklamın çıkacağı sayfayı ve işletmeyi seçili bırak. Bağlanan kişi o sayfada yetkili olmalı.', 'warn', S.me.role === 'owner' ? 'Yeniden bağlan' : '', async () => { location.href = (await api('POST', '/meta/connect')).url; }) + `<div>${btn('Sayfaları yeniden yükle', () => { pubGrab(); P.assets = null; render(); }, 'ghost sm')}</div>` });
-  const pick = `<div class="field"><label for="pubfile">Reklam görseli (JPG ya da PNG, en az 600 × 600)</label><input id="pubfile" type="file" name="file" accept="image/jpeg,image/png" ${on(async (file) => { pubGrab(); P.image = await pubImage(file); render(); })}>${P.image ? `<img class="pubprev" alt="Seçilen reklam görseli" src="${esc(P.image.data)}"><span class="small muted">${esc(P.image.name)} · ${P.image.w} × ${P.image.h}</span>` : ''}</div>`;
-  const send = (vals) => { Object.assign(v, vals); delete v.file; if (!P.image) return toast('Reklam görseli seç.', true);
-    const pg = as.pages.find((x) => x.id === v.page_id) || as.pages[0];
+  // Kreatif kaynağı: görsel yükleme, mevcut gönderi ya da katalog.
+  const pg = as.pages.find((x) => x.id === v.page_id) || as.pages[0], sales = v.objective === 'sales', hasCat = sales && (as.catalogs || []).some((k) => k.sets.length);
+  const SRC = [['upload', 'Manuel yükleme'], ['post_fb', 'Facebook gönderisi']].concat(pg.instagram ? [['post_ig', 'Instagram gönderisi']] : [], hasCat ? [['catalog', 'Katalog']] : []);
+  if (!SRC.some((x) => x[0] === v.source)) v.source = 'upload';
+  const src = v.source, setSrc = (o) => { pubGrab(); v.source = SRC.find((x) => x[1] === o)[0]; v.post_id = ''; render(); };
+  const srcSeg = `<div class="field"><span class="flabel">Kreatif kaynak</span>${seg('Kreatif kaynak', SRC.map((x) => x[1]), SRC.find((x) => x[0] === src)[1], setSrc)}${!hasCat && sales ? '<span class="small muted">Katalog seçeneği, bu reklam hesabının işletmesinde ürün seti olan bir katalog bulununca açılır.</span>' : ''}</div>`;
+  let media = '';
+  if (src === 'upload') media = `<div class="field"><label for="pubfile">Reklam görseli (JPG ya da PNG, en az 600 × 600)</label><input id="pubfile" type="file" name="file" accept="image/jpeg,image/png" ${on(async (file) => { pubGrab(); P.image = await pubImage(file); render(); })}>${P.image ? `<img class="pubprev" alt="Seçilen reklam görseli" src="${esc(P.image.data)}"><span class="small muted">${esc(P.image.name)} · ${P.image.w} × ${P.image.h}</span>` : ''}</div>`;
+  else if (src === 'post_fb' || src === 'post_ig') {
+    const key = pg.id + ':' + src; P.posts = P.posts || {};
+    let posts = P.posts[key], err = '';
+    if (!posts) { try { posts = P.posts[key] = (await api('GET', '/meta/posts?page_id=' + encodeURIComponent(pg.id) + '&source=' + (src === 'post_ig' ? 'ig' : 'fb'))).posts; } catch (e) { posts = []; err = e.message; } }
+    media = `<div class="field"><span class="flabel">${src === 'post_ig' ? 'Instagram' : 'Facebook'} gönderisi seç</span>${err ? note(err, 'bad') : posts.length ? `<div class="posts">${posts.map((x) => `<button type="button" class="post${v.post_id === x.id ? ' sel' : ''}" aria-pressed="${v.post_id === x.id}" ${on(() => { pubGrab(); v.post_id = x.id; render(); })}>${x.image ? `<img alt="" loading="lazy" referrerpolicy="no-referrer" src="${esc(x.image)}">` : '<span class="noimg">Görsel yok</span>'}<span class="cap">${x.video ? '▶ ' : ''}${esc(x.text || 'Metinsiz gönderi')}</span><span class="small muted">${day(x.at)}</span></button>`).join('')}</div>` : '<div class="empty">Bu hesapta gönderi bulunamadı.</div>'}</div>`;
+  }
+  const catOpts = (as.catalogs || []).flatMap((k) => k.sets.map((x) => [k.id + ':' + x.id, k.name + ' › ' + x.name + ' (' + n(x.count) + ' ürün)']));
+  const F = [
+    { name: 'ad_name', label: 'Reklam adı (isteğe bağlı)', value: v.ad_name || '', required: false, ph: 'Boş bırakılırsa kampanya adından üretilir' },
+    { name: 'page_id', label: 'Hangi sayfa adına yayınlansın?', type: 'radio', value: pg.id, opts: as.pages.map((x) => [x.id, x.name + (x.instagram ? ' · @' + x.instagram.username : ' · Instagram bağlı değil')]) },
+  ].concat(as.pixels.length ? [{ name: 'track', label: 'Takip: internet sitesi olayları (piksel)', type: 'radio', value: v.track || 'on', opts: [['on', 'Açık · ' + ((as.pixels.find((x) => x.id === v.pixel_id) || as.pixels[0]).name)], ['off', 'Kapalı']] }] : [])
+    .concat(src === 'catalog' ? [{ name: 'catset', label: 'Katalog ve ürün seti', type: 'radio', value: v.catset || catOpts[0][0], opts: catOpts }] : [])
+    .concat(src === 'post_fb' ? [] : src === 'post_ig' ? [] : [
+      { name: 'text', label: 'Reklam metni', type: 'area', value: v.text || '', ph: 'Görselin üstünde görünen ana metin' },
+      { name: 'headline', label: src === 'catalog' ? 'Başlık (boşsa ürün adı kullanılır)' : 'Başlık', value: v.headline || '', required: src !== 'catalog', ph: src === 'catalog' ? '{{product.name}}' : 'Örn. Yeni sezon çoraplar' },
+      { name: 'description', label: src === 'catalog' ? 'Açıklama (boşsa ürün fiyatı kullanılır)' : 'Açıklama (isteğe bağlı)', value: v.description || '', required: false, ph: src === 'catalog' ? '{{product.price}}' : '' },
+    ]).concat(src === 'post_fb' ? [] : [
+      { name: 'link', label: src === 'catalog' ? 'Site adresi (ürünler kendi sayfasına gider)' : 'Tıklayınca gidilecek adres', type: 'url', value: v.link || '', ph: 'https://' },
+      { name: 'cta', label: 'Düğme yazısı', type: 'radio', value: v.cta, opts: as.ctas.map((k) => [k, PUB_CTAS[k] || k]) },
+    ]);
+  const send = (vals) => { Object.assign(v, vals); delete v.file;
+    if (src === 'upload' && !P.image) return toast('Reklam görseli seç.', true);
+    if ((src === 'post_fb' || src === 'post_ig') && !v.post_id) return toast('Reklam yapılacak gönderiyi seç.', true);
+    const page = as.pages.find((x) => x.id === v.page_id) || as.pages[0], cs = String(v.catset || (catOpts[0] || [''])[0]).split(':');
     modal('Meta\'ya gönder', [], 'Kapalı olarak oluştur', async () => {
-      const r = await api('POST', '/meta/publish', { ...v, page_id: pg.id, advantage: v.advantage !== 'off', daily_budget: Number(v.daily_budget), age_min: Number(v.age_min), age_max: Number(v.age_max), image: P.image.data });
+      const r = await api('POST', '/meta/publish', { ...v, source: src, page_id: page.id, pixel_id: v.pixel_id || (as.pixels[0] || {}).id || '', track: v.track !== 'off', catalog_id: cs[0], product_set_id: cs[1], advantage: v.advantage !== 'off', daily_budget: Number(v.daily_budget), age_min: Number(v.age_min), age_max: Number(v.age_max), image: src === 'upload' ? P.image.data : '' });
       S.pub = null; S.draft = {}; S.plat = 'Meta'; toast('"' + r.name + '" Meta\'da kapalı olarak oluşturuldu.'); location.hash = '#/panel/ads';
-    }, '"' + v.name + '" · ' + (PUB_GOALS.find((g) => g[0] === v.objective) || [])[1] + ' · günlük ' + tl(Number(v.daily_budget)) + ' · ' + pg.name + (pg.instagram ? ' ve @' + pg.instagram.username : '') + '. Kampanya, reklam seti ve reklam Meta\'da kapalı olarak oluşturulacak; açana kadar harcama olmaz.'); };
-  return head + box({ title: 'Reklam', desc: 'İnsanların göreceği içerik', body: form([
-    { name: 'page_id', label: 'Hangi sayfa adına yayınlansın?', type: 'radio', value: v.page_id || as.pages[0].id, opts: as.pages.map((x) => [x.id, x.name + (x.instagram ? ' · @' + x.instagram.username : ' · Instagram bağlı değil')]) },
-    { name: 'text', label: 'Reklam metni', type: 'area', value: v.text || '', ph: 'Görselin üstünde görünen ana metin' },
-    { name: 'headline', label: 'Başlık', value: v.headline || '', ph: 'Örn. Yeni sezon çoraplar' },
-    { name: 'description', label: 'Açıklama (isteğe bağlı)', value: v.description || '', required: false },
-    { name: 'link', label: 'Tıklayınca gidilecek adres', type: 'url', value: v.link || '', ph: 'https://' },
-    { name: 'cta', label: 'Düğme yazısı', type: 'radio', value: v.cta, opts: as.ctas.map((k) => [k, PUB_CTAS[k] || k]) },
-  ], 'Meta\'ya gönder', send, pick + back) });
+    }, '"' + v.name + '" · ' + (PUB_GOALS.find((g) => g[0] === v.objective) || [])[1] + ' · günlük ' + tl(Number(v.daily_budget)) + ' · ' + SRC.find((x) => x[0] === src)[1] + ' · ' + page.name + (page.instagram ? ' ve @' + page.instagram.username : '') + '. Kampanya, reklam seti ve reklam Meta\'da kapalı olarak oluşturulacak; açana kadar harcama olmaz.'); };
+  return head + box({ title: 'Reklam', desc: 'İnsanların göreceği içerik', body: srcSeg + form(F, 'Meta\'ya gönder', send, media + back) +
+    (src === 'catalog' ? '<p class="small muted">Katalog reklamında görseller ve fiyatlar katalogdan gelir. Metinlerde {{product.name}}, {{product.price}}, {{product.brand}} gibi alanları kullanabilirsin; Meta her ürün için doldurur.</p>' : src === 'post_fb' ? '<p class="small muted">Facebook gönderisi olduğu gibi reklam olur; metni ve bağlantısı gönderiden gelir.</p>' : '') });
 }
 
 // ---------- Panel ekranları ----------

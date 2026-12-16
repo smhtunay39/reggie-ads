@@ -44,6 +44,12 @@ export function startMock({ secret = 'sir', port = 0 } = {}) {
     if (p === '/v27.0/me/accounts') return j({ data: [{ id: 'p1', name: 'Kafe Sayfası', instagram_business_account: { id: 'ig1', username: 'kafe' } }, { id: 'p2', name: 'İkinci Sayfa' }] });
     if (p === '/v27.0/act_111/promote_pages') return j({ data: [{ id: 'p3', name: 'Portföy Sayfası' }, { id: 'p1', name: 'Kafe Sayfası' }] });
     if (p === '/v27.0/act_111/instagram_accounts') return j({ data: [{ id: 'ig1', username: 'kafe' }, { id: 'ig9', username: 'diger' }] });
+    if (p === '/v27.0/act_111') return j({ id: 'act_111', business: { id: 'biz1', name: 'Kafe İşletmesi' } });
+    if (p === '/v27.0/biz1/owned_product_catalogs') return j({ data: [{ id: 'k1', name: 'Ana katalog', product_count: 541, product_sets: { data: [{ id: 'ps1', name: 'Tüm ürünler', product_count: 541 }, { id: 'ps2', name: 'Çok satanlar', product_count: 25 }] } }] });
+    if (p === '/v27.0/biz1/client_product_catalogs') return j({ data: [] });
+    if (p === '/v27.0/p1') return j({ id: 'p1', access_token: 'uzun-anahtar' });
+    if (p === '/v27.0/p1/published_posts') return j({ data: [{ id: 'p1_900', message: 'Yeni sezon geldi', full_picture: 'https://ornek.com/a.jpg', created_time: '2026-12-01T10:00:00+0000', permalink_url: 'https://facebook.com/p1/posts/900' }] });
+    if (p === '/v27.0/ig1/media') return j({ data: [{ id: '777', caption: 'Reels', media_type: 'VIDEO', thumbnail_url: 'https://ornek.com/t.jpg', permalink: 'https://instagram.com/p/x', timestamp: '2026-12-02T10:00:00+0000' }] });
     if (p === '/v27.0/act_111/adspixels') return j({ data: [{ id: 'px1', name: 'Site pikseli' }] });
     const made = /^\/v27\.0\/act_111\/(campaigns|adsets|adimages|adcreatives|ads)$/.exec(p);
     if (q.method === 'POST' && made) {

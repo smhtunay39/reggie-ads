@@ -56,7 +56,7 @@ try {
   Object.assign(process.env, { META_APP_ID: 'app1', META_APP_SECRET: 'sir', APP_URL: 'https://ads.test', META_GRAPH_URL: mock.base(), META_DIALOG_URL: mock.base() });
   ok('üye bağlayamaz', (await ece('POST', '/meta/connect')).status === 403);
   const dlg = new URL((await a('POST', '/meta/connect')).body.url);
-  ok('giriş adresi', dlg.pathname === '/v27.0/dialog/oauth' && dlg.searchParams.get('client_id') === 'app1' && dlg.searchParams.get('scope') === 'ads_read,ads_management,pages_show_list,pages_read_engagement,business_management' && dlg.searchParams.get('redirect_uri') === 'https://ads.test/api/meta/callback');
+  ok('giriş adresi', dlg.pathname === '/v27.0/dialog/oauth' && dlg.searchParams.get('client_id') === 'app1' && dlg.searchParams.get('scope') === 'ads_read,ads_management,pages_show_list,pages_read_engagement,business_management,instagram_basic,catalog_management' && dlg.searchParams.get('redirect_uri') === 'https://ads.test/api/meta/callback');
   ok('uydurma state reddi', (await cb(a, 'code=iyi-kod&state=uydurma')).endsWith('meta=gecersiz'));
   const stB = new URL((await a('POST', '/meta/connect')).body.url).searchParams.get('state');
   ok('başka işletme state kullanamaz', (await cb(b, 'code=iyi-kod&state=' + stB)).endsWith('meta=gecersiz') && (await b('GET', '/meta/status')).body.connected === false);
@@ -164,6 +164,23 @@ try {
   mock.created.length = 0; mock.state.failAt = 'adcreatives';
   const broke = await a('POST', '/meta/publish', { ...pub, name: 'Yarım kalan' }); mock.state.failAt = null;
   ok('yarıda kalan kampanya geri alınır', broke.status === 502 && /Reklam içeriği adımında/.test(broke.body.error) && /silindi/.test(broke.body.error) && mock.deleted.length === 1 && !(await metaCamp('Yarım kalan')));
+  // --- Kreatif kaynağı: mevcut gönderi, katalog; takip ---
+  ok('katalog ve ürün setleri', as.catalogs.length === 1 && as.catalogs[0].sets.length === 2 && as.catalogs[0].sets[1].count === 25);
+  const fbPosts = (await a('GET', '/meta/posts?page_id=p1&source=fb')).body.posts, igPosts = (await a('GET', '/meta/posts?page_id=p1&source=ig')).body.posts;
+  ok('gönderi listesi', fbPosts[0].id === 'p1_900' && igPosts[0].id === '777' && igPosts[0].video === true && (await a('GET', '/meta/posts?page_id=p2&source=ig')).status === 409 && (await a('GET', '/meta/posts?page_id=yok&source=fb')).status === 400);
+  const lastAd = () => mock.created.filter((x) => x.kind === 'ads').pop().body, lastCr = () => mock.created.filter((x) => x.kind === 'adcreatives').pop().body;
+  mock.created.length = 0;
+  ok('takip pikseli reklama yazılır', (await a('POST', '/meta/publish', { ...pub, name: 'Takipli', ad_name: 'Özel reklam adı' })).status === 200 && JSON.parse(lastAd().tracking_specs)[0].fb_pixel[0] === 'px1' && lastAd().name === 'Özel reklam adı' && mock.created.some((x) => x.kind === 'adimages'));
+  ok('takip kapatılabilir', (await a('POST', '/meta/publish', { ...pub, name: 'Takipsiz', track: false })).status === 200 && !lastAd().tracking_specs);
+  mock.created.length = 0;
+  ok('Facebook gönderisi reklam olur', (await a('POST', '/meta/publish', { ...pub, name: 'Gönderiden', source: 'post_fb', post_id: 'p1_900', image: '', text: '', headline: '', link: '' })).status === 200 && lastCr().object_story_id === 'p1_900' && !mock.created.some((x) => x.kind === 'adimages'));
+  ok('başka sayfanın gönderisi reddedilir', (await a('POST', '/meta/publish', { ...pub, source: 'post_fb', post_id: 'p9_900' })).status === 400 && (await a('POST', '/meta/publish', { ...pub, source: 'post_ig', post_id: '777', page_id: 'p2' })).status === 400);
+  ok('Instagram gönderisi reklam olur', (await a('POST', '/meta/publish', { ...pub, name: 'IG gönderisi', source: 'post_ig', post_id: '777', image: '' })).status === 200 && lastCr().source_instagram_media_id === '777' && lastCr().instagram_user_id === 'ig1' && lastCr().object_id === 'p1' && JSON.parse(lastCr().call_to_action).value.link === 'https://ornek.com/urun');
+  mock.created.length = 0;
+  const kat = await a('POST', '/meta/publish', { ...pub, name: 'Katalog satışı', source: 'catalog', catalog_id: 'k1', product_set_id: 'ps2', image: '', headline: '' });
+  const kc = mock.created.find((x) => x.kind === 'campaigns').body, ks = mock.created.find((x) => x.kind === 'adsets').body, ktpl = JSON.parse(lastCr().object_story_spec).template_data;
+  ok('katalog reklamı', kat.status === 200 && JSON.parse(kc.promoted_object).product_catalog_id === 'k1' && JSON.parse(ks.promoted_object).product_set_id === 'ps2' && lastCr().product_set_id === 'ps2' && ktpl.name === '{{product.name}}' && ktpl.description === '{{product.price}}');
+  ok('katalog doğrulaması', (await a('POST', '/meta/publish', { ...pub, source: 'catalog', catalog_id: 'k1', product_set_id: 'yok' })).status === 400 && (await a('POST', '/meta/publish', { ...pub, objective: 'traffic', source: 'catalog', catalog_id: 'k1', product_set_id: 'ps1' })).status === 400);
   ok('üye yayınlayamaz', (await b('POST', '/meta/publish', pub)).status === 409);
   // --- Yeniden adlandırma, silme, ek sütunlar, kampanyaya göre süzme ---
   const rsc = await metaCamp('Satış kampanyası');
