@@ -11,6 +11,8 @@ const DIALOG = () => (process.env.META_DIALOG_URL || 'https://www.facebook.com')
 const cfg = () => ({ id: process.env.META_APP_ID || '', secret: process.env.META_APP_SECRET || '', base: (process.env.APP_URL || '').replace(/\/$/, '') });
 const configured = () => { const c = cfg(); return !!(c.id && c.secret && c.base); };
 const redirectUri = () => cfg().base + '/api/meta/callback';
+// Instagram ve katalog izinleri Meta uygulamasına eklenmemişse izin ekranı hata verir; o durumda temel izinlerle bağlanılır.
+const BASIC_SCOPE = 'ads_read,ads_management,pages_show_list,pages_read_engagement,business_management';
 const SCOPE = 'ads_read,ads_management,pages_show_list,pages_read_engagement,business_management,instagram_basic,catalog_management';
 const DAYS = Math.min(365, Math.max(30, Number(process.env.META_SYNC_DAYS) || 90)); // panelde tutulan günlük geçmiş
 const { period, dayOf } = require('./period');
@@ -277,7 +279,7 @@ r.post('/connect', requireOwner, requireWritable, (req, res) => {
   db.prepare('DELETE FROM oauth_states WHERE created_at < ?').run(addDays(now(), -1));
   const state = randomToken();
   db.prepare('INSERT INTO oauth_states (state, business_id, user_id, created_at) VALUES (?,?,?,?)').run(state, req.business.id, req.user.id, now());
-  res.json({ url: DIALOG() + '?' + new URLSearchParams({ client_id: cfg().id, redirect_uri: redirectUri(), state, scope: SCOPE, response_type: 'code' }) });
+  res.json({ url: DIALOG() + '?' + new URLSearchParams({ client_id: cfg().id, redirect_uri: redirectUri(), state, scope: req.body && req.body.basic ? BASIC_SCOPE : SCOPE, response_type: 'code' }) });
 });
 
 r.get('/accounts', wrap(async (req, res) => {
