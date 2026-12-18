@@ -401,7 +401,7 @@ r.post('/audiences', requireOwner, requireWritable, wrap(async (req, res) => {
     if (origin.subtype === 'LOOKALIKE') fail(400, 'Benzer kitleden benzer kitle oluşturulamaz.');
     const pct = Math.round(Number(b.ratio));
     if (!(pct >= 1 && pct <= 10)) fail(400, 'Benzerlik oranı %1 ile %10 arasında olmalı.');
-    params = { name: str(b.name, 120) || origin.name + ' · %' + pct + ' benzer (TR)', subtype: 'LOOKALIKE', origin_audience_id: origin.id, lookalike_spec: JSON.stringify({ ratio: pct / 100, country: 'TR' }) };
+    params = { name: str(b.name, 120) || origin.name + ' · %' + pct + ' benzer', subtype: 'LOOKALIKE', origin_audience_id: origin.id, lookalike_spec: JSON.stringify({ ratio: pct / 100 }) }; // ülke artık kitlede değil, reklam setinin konumunda belirlenir
   } else {
     if (!(days >= 1)) fail(400, 'Gün sayısını yaz.');
     const have = await assets(c);

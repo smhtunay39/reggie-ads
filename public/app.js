@@ -338,7 +338,7 @@ const SCREENS = {
     if (ty === 'Benzer') {
       const seeds = d.audiences.filter((a) => a.subtype !== 'LOOKALIKE');
       if (!seeds.length) return platSeg + tyTabs + box({ title: 'Benzer kitle', body: note('Benzer kitle bir kaynak kitleden üretilir. Önce "Yeniden hedefleme" sekmesinden bir kitle oluştur (örneğin son 60 gün alışveriş yapanlar).', 'warn') });
-      return platSeg + tyTabs + ro + box({ title: 'Benzer kitle', desc: 'Kaynak kitleye en çok benzeyen Türkiye\'deki kişiler', body: form([
+      return platSeg + tyTabs + ro + box({ title: 'Benzer kitle', desc: 'Kaynak kitleye en çok benzeyen kişiler; ülkeyi reklam setinin konumu belirler (Türkiye)', body: form([
         { name: 'origin_id', label: 'Kaynak kitle', type: 'select', value: seeds[0].id, opts: seeds.map((a) => [a.id, a.type + ': ' + a.name + ' (' + size(a) + ')']) },
         { name: 'ratio', label: 'Benzerlik oranı (küçük oran daha benzer, büyük oran daha geniş)', type: 'radio', value: '1', opts: [['1', '%1'], ['2', '%2'], ['3', '%3'], ['5', '%5'], ['10', '%10']] },
         { name: 'name', label: 'Kitle adı (isteğe bağlı)', value: '', required: false },
