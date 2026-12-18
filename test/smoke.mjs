@@ -203,6 +203,24 @@ try {
   ok('özel set doğrulaması', (await a('POST', '/catalog/sets', { name: 'Boş', retailer_ids: [] })).status === 400 && (await a('POST', '/catalog/sets', { name: '', retailer_ids: ['sku2'] })).status === 400 && (await a('POST', '/catalog/sets', { name: 'x', retailer_ids: ['uydurma'] })).status === 400);
   ok('özel set düzenlenir', (await a('PUT', '/catalog/sets/' + cs.body.set.id, { name: 'Kış seti 2', retailer_ids: ['sku3'] })).status === 200 && csMeta().name === 'Kış seti 2' && JSON.parse(csMeta().filter).retailer_id.is_any.join() === 'sku3');
   ok('Meta\'daki diğer setler listelenir', (await cat()).metaSets.some((q) => q.id === 'ps1') && !(await cat()).metaSets.some((q) => q.id === cs.body.set.ext_id));
+  // --- Ürün tasarımı: şablonlar, önizleme, tasarımlı katalog ---
+  process.env.APP_URL = 'https://panel.ornek.com';
+  const cookieA = a.cookie(), dz = async () => (await a('GET', '/design')).body, raw = (path, cookieOf) => fetch(base + path, cookieOf ? { headers: { cookie: cookieOf } } : {});
+  ok('hazır şablonlar', (await dz()).templates.length === 5 && (await dz()).templates.every((q) => q.builtin) && (await dz()).logo === false);
+  const prev = await raw('/api/design/preview.jpg?template=b2', cookieA), prevBuf = Buffer.from(await prev.arrayBuffer());
+  ok('önizleme görseli üretilir', prev.status === 200 && prev.headers.get('content-type') === 'image/jpeg' && prevBuf[0] === 0xff && prevBuf[1] === 0xd8 && prevBuf.length > 3000 && (await raw('/api/design/preview.jpg?template=yok', cookieA)).status === 404 && (await raw('/api/design/preview.jpg?template=b1')).status === 401);
+  ok('logo yüklenir', (await a('POST', '/design/logo', { image: img })).status === 200 && (await dz()).logo === true && (await a('POST', '/design/logo', { image: 'data:text/html;base64,AAAA' })).status === 400 && (await raw('/api/design/logo.png', cookieA)).status === 200);
+  const custSet = (await cat()).sets.find((q) => q.kind === 'custom'), dNew = await a('POST', '/design/designs', { template: 'b2', set_id: custSet.id });
+  const dCat = () => mock.state.dcats[dNew.body.design.ext_catalog];
+  ok('tasarımlı katalog Meta\'da kurulur', dNew.status === 200 && dCat().vertical === 'commerce' && dCat().pixels[0] === 'px1' && dCat().schedule.interval === 'DAILY' && dCat().schedule.url === dNew.body.design.feed && mock.state.uploads.some((q) => q.url === dNew.body.design.feed));
+  ok('tasarımlı katalogda ürün seti', dNew.body.design.ext_set === dCat().set && JSON.parse(mock.state.psets[dCat().set].filter).retailer_id.is_any.length === dNew.body.design.products);
+  const feedPath = new URL(dNew.body.design.feed).pathname, feedRes = await raw(feedPath), feedTxt = await feedRes.text(), feedLines = feedTxt.trim().split('\n');
+  ok('besleme herkese açık ve doğru', feedRes.status === 200 && feedLines[0].startsWith('id,title,') && feedLines.length === dNew.body.design.products + 1 && /"\d+\.\d\d TRY"/.test(feedLines[1]) && feedLines[1].includes('https://panel.ornek.com/d/') && (await raw('/d/yanlis-anahtar/feed.csv')).status === 404);
+  const imgUrl = new URL(/"(https:\/\/panel\.ornek\.com\/d\/[^"]+\.jpg\?v=[0-9a-f]+)"/.exec(feedLines[1])[1]), pic = await raw(imgUrl.pathname + imgUrl.search), picBuf = Buffer.from(await pic.arrayBuffer());
+  ok('tasarımlı ürün görseli', pic.status === 200 && picBuf[0] === 0xff && picBuf.length > 5000 && (await raw(imgUrl.pathname.replace(/\d+\.jpg$/, '999999.jpg'))).status === 404);
+  ok('tasarım doğrulaması', (await a('POST', '/design/designs', { template: 'yok' })).status === 400 && (await a('POST', '/design/designs', { template: 'b1', set_id: 999999 })).status === 400 && (await b('POST', '/design/designs', { template: 'b1' })).status === 409);
+  ok('besleme yeniden okutulur', (await a('POST', '/design/designs/' + dNew.body.design.id + '/refresh')).status === 200 && mock.state.uploads.length === 2 && (await b('POST', '/design/designs/' + dNew.body.design.id + '/refresh')).status === 404);
+  ok('tasarım silinince Meta kataloğu da silinir', (await a('DELETE', '/design/designs/' + dNew.body.design.id)).status === 200 && !dCat() && (await raw(feedPath)).status === 404 && (await dz()).designs.length === 0);
   // --- Birden fazla katalog ---
   const k1Count = (await prods()).length, k1Sets = (await cat()).sets.length;
   ok('ikinci katalog eklenir, ürünler ayrı tutulur', (await a('POST', '/catalog/select', { catalog_id: 'k2' })).status === 200 && (await cat()).catalog.id === 'k2' && (await cat()).connected.length === 2 && (await prods()).length === 1 && (await prods())[0].retailer_id === 'x1' && !(await cat()).sets.some((q) => q.kind === 'custom'));

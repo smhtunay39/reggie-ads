@@ -185,3 +185,7 @@ input[type=file] { font: inherit; padding: 10px 0; }
 
 .field select { min-height: 52px; padding: 0 18px; border: 2px solid var(--line); border-radius: 26px; background: var(--ground); font: inherit; color: inherit; max-width: 100%; }
 .btn.ghost.on { background: var(--violet); color: #fff; border-color: var(--violet); }
+
+.logoprev { max-height: 72px; max-width: 220px; padding: 8px; border-radius: 16px; background: repeating-conic-gradient(#ECE8FB 0% 25%, #fff 0% 50%) 50% / 16px 16px; }
+.filebtn { position: relative; overflow: hidden; cursor: pointer; display: inline-flex; align-items: center; }
+.filebtn input { position: absolute; inset: 0; opacity: 0; cursor: pointer; font-size: 0; }

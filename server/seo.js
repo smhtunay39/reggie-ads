@@ -73,4 +73,4 @@ async function analyze(input) {
   return { url: final.origin, title, score, checks };
 }
 
-module.exports = { analyze };
+module.exports = { analyze, safeUrl };

@@ -120,6 +120,7 @@ async function sync(bid) {
   catch (e) { notes.push('Meta setleri okunamadı: ' + e.message); }
   db.prepare('UPDATE meta_connections SET catalog_sync = ?, catalog_sets = ?, catalog_note = ? WHERE business_id = ?').run(now(), JSON.stringify(others), notes.join(' ') || null, bid);
   db.prepare('UPDATE cat_catalogs SET sync = ?, sets = ?, note = ? WHERE business_id = ? AND catalog_id = ?').run(now(), JSON.stringify(others), notes.join(' ') || null, bid, c.catalog_id);
+  await require('./design').refreshSets(bid, c.catalog_id).catch(() => {});   // tasarımlı katalogların setleri de yenilenir
   return { products: rows.length, notes };
 }
 
