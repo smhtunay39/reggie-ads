@@ -1,3 +1,4 @@
+import { mountEditor } from '/editor.js';
 // Tek sayfalık arayüz. Derleme adımı yok; tarayıcı bu dosyayı doğrudan çalıştırır.
 // Kullanıcıdan gelen her metin ekrana basılmadan önce esc() ile kaçışlanır.
 const app = document.getElementById('app'), toastEl = document.getElementById('toast'), modalEl = document.getElementById('modal');
@@ -491,6 +492,16 @@ const SCREENS = {
     }
     // ---- Ürün tasarımı: logo, hazır şablonlar, tasarımlı kataloglar ----
     const z = await api('GET', '/design'), Z = S.dz || (S.dz = { tpl: z.templates[0].id, set: '' });
+    if (S.ed) {
+      const ed = S.ed, sample = (await api('GET', '/catalog/products')).products.slice().sort((x, y) => (y.sale_price ? 1 : 0) - (x.sale_price ? 1 : 0))[0];
+      const leave = () => { S.ed = null; render(); };
+      S.afterRender = () => mountEditor(document.getElementById('editor'), { name: ed.name, spec: ed.spec, sample, logoUrl: z.logo ? '/api/design/logo.png?v=' + encodeURIComponent(z.logoAt) : '', toast,
+        onBack: leave, askLeave: () => modal('Kaydedilmemiş değişiklikler', [], 'Kaydetmeden çık', async () => { S.ed = null; }, 'Şablondaki değişiklikler kaydedilmedi. Çıkarsan kaybolur.'),
+        preview: async (spec) => { const r = await fetch('/api/design/preview', { method: 'POST', headers: { 'content-type': 'application/json', 'x-requested-with': 'panel' }, body: JSON.stringify({ spec }) }); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Önizleme üretilemedi.'); return URL.createObjectURL(await r.blob()); },
+        onSave: async (name, spec) => { const r = ed.id ? await api('PUT', '/design/templates/' + ed.id, { name, spec }) : await api('POST', '/design/templates', { name, spec }); S.dz = { tpl: ed.id || r.id, set: '' }; S.ed = null; toast('Şablon kaydedildi.'); await render(); } });
+      return '<div id="editor"></div>';
+    }
+    const openEd = (id, copy) => async () => { const t = id ? await api('GET', '/design/templates/' + id) : null; S.ed = { id: t && !copy ? t.id : null, name: t ? (copy ? t.name + ' (kopya)' : t.name) : '', spec: t ? t.spec : null }; render(); };
     if (!z.templates.some((t) => t.id === Z.tpl)) Z.tpl = z.templates[0].id;
     const logoPick = async (file) => {
       if (!file || !/^image\/(png|jpeg)$/.test(file.type)) throw new Error('PNG ya da JPG bir logo seç.');
@@ -502,8 +513,9 @@ const SCREENS = {
       `<div class="rowact" style="justify-content:flex-start;flex-wrap:wrap">${z.logo ? `<img class="logoprev" alt="Yüklü logo" src="/api/design/logo.png?v=${encodeURIComponent(z.logoAt)}">` : '<span class="small muted">Logo yüklenmedi; şablonlar logosuz çizilir.</span>'}${owner ? `<label class="btn ghost sm filebtn">${z.logo ? 'Logoyu değiştir' : 'Logo yükle'}<input type="file" accept="image/png,image/jpeg" ${on(logoPick)}></label>${z.logo ? btn('Logoyu kaldır', act(() => api('DELETE', '/design/logo')), 'ghost sm') : ''}` : ''}</div>` });
     const setOpts = [['', 'Tüm ürünler (' + n(d.products) + ')']].concat(d.sets.filter((x) => x.count).map((x) => [String(x.id), (x.kind === 'best' ? 'Çok satanlar' : x.kind === 'fresh' ? 'Yeni ürünler' : x.name) + ' (' + n(x.count) + ')']));
     const grabSet = () => { const el = app.querySelector('select[name=dzset]'); if (el) Z.set = el.value; };
-    const gallery = box({ title: 'Hazır şablonlar', desc: 'Önizlemeler kendi ürününle çizilir; indirimli üründe eski fiyat ve indirim rozeti kendiliğinden çıkar', body:
+    const gallery = box({ title: 'Şablonlar', desc: 'Hazır şablonlar ve kendi oluşturdukların. Önizlemeler kendi ürününle çizilir; indirimli üründe eski fiyat ve indirim rozeti kendiliğinden çıkar', body:
       `<div class="posts" style="max-height:none;grid-template-columns:repeat(auto-fill,minmax(220px,1fr))">${z.templates.map((t) => `<button type="button" class="post${t.id === Z.tpl ? ' sel' : ''}" aria-pressed="${t.id === Z.tpl}" ${on(() => { grabSet(); Z.tpl = t.id; render(); })}><img alt="${esc(t.name)} önizlemesi" loading="lazy" src="/api/design/preview.jpg?template=${encodeURIComponent(t.id)}&v=${encodeURIComponent(z.logoAt)}"><span class="cap">${t.id === Z.tpl ? '✓ ' : ''}${esc(t.name)}</span><span class="small muted">${t.builtin ? 'Hazır şablon' : 'Benim şablonum'}</span></button>`).join('')}</div>` +
+      (() => { const t = z.templates.find((q) => q.id === Z.tpl); return `<div class="rowact" style="justify-content:flex-start;flex-wrap:wrap">${btn('+ Boş şablon oluştur', openEd(null), 'ghost sm')}${btn(t.builtin ? 'Seçili şablonu kopyalayıp düzenle' : 'Seçili şablonu düzenle', openEd(t.id, t.builtin), 'ghost sm')}${t.builtin ? '' : btn('Kopyasını oluştur', openEd(t.id, true), 'ghost sm') + btn('Şablonu sil', () => modal('Şablon silinsin mi?', [], 'Sil', async () => { await api('DELETE', '/design/templates/' + t.id); S.dz = null; }, '"' + t.name + '" silinecek. Bu işlem geri alınamaz.'), 'ghost sm')}</div>`; })() +
       (owner ? `<div class="field"><label for="dzset">Hangi ürünlere uygulansın?</label><select id="dzset" name="dzset">${setOpts.map(([v, l]) => `<option value="${esc(v)}"${Z.set === v ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></div>` +
         (z.publicUrl ? '' : note('Tasarımlı katalog için panelin https adresi sunucu ayarında (APP_URL) tanımlı olmalı.', 'warn')) +
         `<div>${btn('Tasarımlı katalog oluştur', () => { grabSet(); const t = z.templates.find((q) => q.id === Z.tpl); modal('Tasarımlı katalog oluştur', [], 'Oluştur', async () => { await api('POST', '/design/designs', { template: Z.tpl, set_id: Z.set ? Number(Z.set) : null }); toast('Tasarımlı katalog oluşturuldu. Meta ürünleri işlerken birkaç dakika boş görünebilir.'); }, '"' + t.name + '" şablonu ' + (setOpts.find((q) => q[0] === Z.set) || setOpts[0])[1] + ' ürünlerine uygulanacak. Meta\'da yeni bir katalog açılır; görselleri ve fiyatları her gün panelden yeniden okur. Asıl kataloğun değişmez.'); }, 'primary')}</div>` : '') });
@@ -684,6 +696,8 @@ async function render() {
     const dates = S.range === 'custom' ? `<form class="dates" ${on((v) => { if (!v.from || !v.to || v.from > v.to) return toast('Başlangıç tarihi bitişten sonra olamaz.', true); S.from = v.from; S.to = v.to; render(); })}><input type="date" name="from" aria-label="Başlangıç tarihi" value="${esc(S.from)}" max="${localDay(0)}" required><span>–</span><input type="date" name="to" aria-label="Bitiş tarihi" value="${esc(S.to)}" max="${localDay(0)}" required><button class="btn sm">Uygula</button></form>` : '';
     const top = seg('Tarih aralığı', RANGES.map((r) => r[1]), RANGES.find((r) => r[0] === S.range)[1], pickRange) + dates + btn('+ Kampanya oluştur', () => newCampaign(), 'primary');
     app.innerHTML = shell(title, { label: 'İşletme', name: m.business.name, info: s.planName + ' · ' + n(m.business.credits) + ' kredi' }, navLinks(NAV, '#/panel/', cur === 'new' ? 'ads' : cur) + (m.user.isAdmin ? `<div><a href="#/admin/ozet">Yönetim paneli →</a></div>` : ''), banners + health + await SCREENS[cur](), top);
+    // Kendi olay dinleyicileriyle çalışan bileşenler (şablon editörü) sayfa çizildikten sonra bağlanır.
+    if (S.afterRender) { const f = S.afterRender; S.afterRender = null; f(); }
   } catch (e) {
     if (e.status === 401) { S.me = null; return go('#/giris'); }
     app.innerHTML = `<div class="auth">${note('Ekran yüklenemedi: ' + e.message, 'bad', 'Tekrar dene', render)}</div>`;

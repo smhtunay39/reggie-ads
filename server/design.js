@@ -251,6 +251,42 @@ r.get('/preview.jpg', wrap2(async (req, res) => {
   res.setHeader('Cache-Control', 'private, max-age=300');
   res.type('image/jpeg').send(buf);
 }));
+// Editörün canlı önizlemesi: kaydedilmemiş şablonu gerçek bir ürünle çizer.
+r.post('/preview', wrap2(async (req, res) => {
+  const bid = req.business.id, c = active(bid);
+  const p = db.prepare(`SELECT ${PCOLS} FROM cat_products WHERE business_id = ? AND catalog_id = ? ORDER BY (sale_price IS NOT NULL) DESC, sold7 DESC, id LIMIT 1`).get(bid, c.catalog_id) || fail(409, 'Katalogda ürün yok.');
+  const logo = logoOf(bid), buf = await render(req.body && req.body.spec, p, logo && logo.data, 720);
+  res.type('image/jpeg').send(buf);
+}));
+// Şablonun içeriği: düzenlemek ya da hazır şablonu kopyalayıp başlamak için.
+r.get('/templates/:id', (req, res) => {
+  const t = templateOf(req.business.id, req.params.id) || fail(404, 'Şablon bulunamadı.');
+  res.json({ id: t.id, name: t.name, builtin: !/^u/.test(t.id), spec: clean(t.spec) });
+});
+// Kendi şablonların: yalnızca oluşturan işletmede görünür.
+const specOf = (b) => { const s = clean(b && b.spec); if (!s.layers.length) fail(400, 'Şablona en az bir öğe ekle.'); return s; };
+r.post('/templates', requireWritable, (req, res) => {
+  const bid = req.business.id, name = str(req.body.name, 80) || fail(400, 'Şablona bir isim ver.'), spec = specOf(req.body);
+  if (db.prepare('SELECT COUNT(*) n FROM design_templates WHERE business_id = ?').get(bid).n >= 50) fail(409, 'En fazla 50 şablon saklanabilir.');
+  const id = Number(db.prepare('INSERT INTO design_templates (business_id, name, spec, created_at, updated_at) VALUES (?,?,?,?,?)').run(bid, name, JSON.stringify(spec), now(), now()).lastInsertRowid);
+  res.json({ ok: true, id: 'u' + id });
+});
+r.put('/templates/:id', requireWritable, (req, res) => {
+  const bid = req.business.id, m = /^u(\d+)$/.exec(String(req.params.id)), t = m && db.prepare('SELECT id FROM design_templates WHERE id = ? AND business_id = ?').get(Number(m[1]), bid);
+  if (!t) fail(404, 'Şablon bulunamadı.');
+  const name = str(req.body.name, 80) || fail(400, 'Şablona bir isim ver.'), spec = specOf(req.body);
+  // updated_at değişince bu şablonu kullanan tasarımlı katalogların görsel adresleri de değişir; Meta yeni görselleri indirir.
+  db.prepare('UPDATE design_templates SET name = ?, spec = ?, updated_at = ? WHERE id = ?').run(name, JSON.stringify(spec), now(), t.id);
+  res.json({ ok: true });
+});
+r.delete('/templates/:id', requireWritable, (req, res) => {
+  const bid = req.business.id, m = /^u(\d+)$/.exec(String(req.params.id));
+  if (db.prepare('SELECT 1 FROM designs WHERE business_id = ? AND template = ?').get(bid, String(req.params.id))) fail(409, 'Bu şablonu kullanan bir tasarımlı katalog var. Önce onu sil.');
+  const out = m ? db.prepare('DELETE FROM design_templates WHERE id = ? AND business_id = ?').run(Number(m[1]), bid) : { changes: 0 };
+  if (!out.changes) fail(404, 'Şablon bulunamadı.');
+  res.json({ ok: true });
+});
+
 r.get('/logo.png', (req, res) => { const l = logoOf(req.business.id); if (!l) return res.status(404).end(); res.setHeader('Cache-Control', 'private, max-age=60'); res.type('image/png').send(l.data); });
 r.post('/logo', requireOwner, requireWritable, wrap2(async (req, res) => {
   const m = /^data:image\/(png|jpeg);base64,([A-Za-z0-9+/=]+)$/.exec(String(req.body.image || '')) || fail(400, 'PNG ya da JPG bir logo seç.');
