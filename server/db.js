@@ -97,6 +97,8 @@ addColumn('meta_connections', 'rules_mode', "TEXT NOT NULL DEFAULT 'off'");
 addColumn('meta_connections', 'budget_cap', 'REAL');
 addColumn('meta_connections', 'breakdown_sync', 'TEXT');
 addColumn('meta_connections', 'full_sync', 'TEXT');
+addColumn('meta_connections', 'rules_adsets', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('actions', 'node_id', 'INTEGER');
 db.exec(`CREATE TABLE IF NOT EXISTS audience_presets (
   id INTEGER PRIMARY KEY, business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
   name TEXT NOT NULL, spec TEXT NOT NULL, created_at TEXT NOT NULL)`);

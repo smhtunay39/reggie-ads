@@ -81,8 +81,8 @@ const NO_WRITE = 'Meta bağlantısında yönetme izni yok. Entegrasyon ekranınd
 // Kural motorunun Meta kampanyaları için kullanacağı ayarlar. İzin yoksa canlı mod öneri moduna düşer.
 function ruleOptions(bid) {
   const c = conn(bid);
-  if (!c || !c.account_id) return { mode: 'off', cap: 0 };
-  return { mode: c.rules_mode === 'live' && !canWrite(c) ? 'dry' : c.rules_mode || 'off', cap: c.budget_cap || 0 };
+  if (!c || !c.account_id) return { mode: 'off', cap: 0, adsets: false };
+  return { mode: c.rules_mode === 'live' && !canWrite(c) ? 'dry' : c.rules_mode || 'off', cap: c.budget_cap || 0, adsets: !!c.rules_adsets };
 }
 
 // Tek bir kampanyadaki değişikliği Meta'ya yazar: { status: 'active' | 'paused' } ya da { daily_budget: 250 }.
@@ -98,6 +98,18 @@ async function apply(bid, campaign, change) {
     params.daily_budget = String(Math.round(change.daily_budget * 100)); // Meta bütçeyi kuruş cinsinden ister
   }
   await graphPost('/' + campaign.external_id, params, open(c.token_enc));
+}
+// Tek bir reklam setindeki değişikliği Meta'ya yazar ve başarılıysa panel kaydını günceller.
+async function applyNode(bid, node, change) {
+  const c = conn(bid);
+  if (!c || !node.external_id) throw Object.assign(new Error('Bu reklam seti Meta\'ya bağlı değil.'), { status: 409 });
+  if (!canWrite(c)) throw Object.assign(new Error(NO_WRITE), { status: 409 });
+  const params = {};
+  if (change.status) params.status = change.status === 'active' ? 'ACTIVE' : 'PAUSED';
+  if (change.daily_budget !== undefined) params.daily_budget = String(Math.round(change.daily_budget * 100));
+  await graphPost('/' + node.external_id, params, open(c.token_enc));
+  if (change.status) db.prepare('UPDATE meta_nodes SET status = ? WHERE id = ?').run(change.status, node.id);
+  if (change.daily_budget !== undefined) db.prepare('UPDATE meta_nodes SET daily_budget = ? WHERE id = ?').run(change.daily_budget, node.id);
 }
 // Kampanyayı Meta'dan siler (içindeki reklam setleri ve reklamlarla birlikte).
 async function remove(bid, campaign) {
@@ -269,7 +281,7 @@ r.get('/status', (req, res) => {
   res.json({
     configured: configured(), redirectUri: configured() ? redirectUri() : null, connected: !!c,
     userName: c ? c.user_name : null, account: c && c.account_id ? { id: c.account_id, name: c.account_name, currency: c.currency } : null,
-    canWrite: canWrite(c), canPublish: canPublish(c), instagram: !!c && String(c.scopes || '').split(',').includes('instagram_basic'), missing: c ? SCOPE.split(',').filter((x) => !String(c.scopes || '').split(',').includes(x)) : [], rulesMode: ruleOptions(req.business.id).mode, budgetCap: c ? c.budget_cap : null,
+    canWrite: canWrite(c), canPublish: canPublish(c), instagram: !!c && String(c.scopes || '').split(',').includes('instagram_basic'), missing: c ? SCOPE.split(',').filter((x) => !String(c.scopes || '').split(',').includes(x)) : [], rulesMode: ruleOptions(req.business.id).mode, rulesAdsets: ruleOptions(req.business.id).adsets, budgetCap: c ? c.budget_cap : null,
     expiresAt: c ? c.expires_at : null, lastSync: c ? c.last_sync : null, lastError: c ? c.last_error : null,
     campaigns: db.prepare("SELECT COUNT(*) n FROM campaigns WHERE business_id = ? AND source = 'meta'").get(req.business.id).n,
     hasDemo: !!db.prepare("SELECT 1 FROM campaigns WHERE business_id = ? AND source = 'demo' LIMIT 1").get(req.business.id),
@@ -307,6 +319,7 @@ r.put('/rules', requireOwner, requireWritable, (req, res) => {
   const cap = req.body.budgetCap === undefined || req.body.budgetCap === null || req.body.budgetCap === '' ? null : Number(req.body.budgetCap);
   if (cap !== null && !(cap > 0 && cap <= 1000000)) fail(400, 'Bütçe tavanı 0\'dan büyük olmalı.');
   db.prepare('UPDATE meta_connections SET rules_mode = ?, budget_cap = ? WHERE business_id = ?').run(mode, cap, req.business.id);
+  if (req.body.adsets !== undefined) db.prepare('UPDATE meta_connections SET rules_adsets = ? WHERE business_id = ?').run(req.body.adsets ? 1 : 0, req.business.id);
   audit(req.user.id, req.business.id, 'meta_kural_modu', mode + (cap ? ' tavan=' + cap : ''));
   res.json({ ok: true });
 });
@@ -656,4 +669,4 @@ r.delete('/', requireOwner, (req, res) => {
   res.json({ ok: true });
 });
 
-module.exports = { router: r, sync, syncAll, configured, apply, remove, ruleOptions, canWrite: (bid) => canWrite(conn(bid)) };
+module.exports = { router: r, sync, syncAll, configured, apply, applyNode, remove, ruleOptions, canWrite: (bid) => canWrite(conn(bid)) };

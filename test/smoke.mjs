@@ -166,6 +166,23 @@ try {
   ok('yarıda kalan kampanya geri alınır', broke.status === 502 && /Reklam içeriği adımında/.test(broke.body.error) && /silindi/.test(broke.body.error) && mock.deleted.length === 1 && !(await metaCamp('Yarım kalan')));
   ok('Instagram izni yalnızca istenirse', new URL((await a('POST', '/meta/connect', { instagram: true })).body.url).searchParams.get('scope').endsWith(',instagram_basic'));
   ok('temel izinlerle bağlanma', new URL((await a('POST', '/meta/connect', { basic: true })).body.url).searchParams.get('scope') === 'ads_read,ads_management,pages_show_list,pages_read_engagement,business_management');
+  // --- Kurallar reklam seti düzeyinde ---
+  const scRow = db.prepare("SELECT id, business_id FROM campaigns WHERE source = 'meta' AND name = 'Satış kampanyası'").get();
+  db.prepare("DELETE FROM actions WHERE business_id = ?").run(scRow.business_id);
+  db.prepare("INSERT INTO actions (business_id, at, campaign_id, campaign_name, platform, rule_id, rule, action, kind) VALUES (?,?,?,?,?,?,?,?,?)").run(scRow.business_id, new Date().toISOString(), scRow.id, 'Satış kampanyası', 'Meta', 'a1', 'x', 'bekleme', 'dry');
+  mock.state.adsets.s1.daily_budget = '10000'; await a('POST', '/meta/sync'); await a('PUT', '/meta/rules', { mode: 'live', budgetCap: 120 });
+  const setRuns = async () => (await a('POST', '/rules-run')).body.done.filter((d) => d.campaign.includes('Geniş kitle'));
+  ok('reklam seti kuralları varsayılan kapalı', (await setRuns()).length === 0 && (await a('GET', '/meta/status')).body.rulesAdsets === false);
+  await a('PUT', '/meta/rules', { mode: 'dry', budgetCap: 120, adsets: true });
+  let sr = await setRuns();
+  ok('reklam setinde öneri modu', sr.length === 1 && sr[0].kind === 'dry' && /Reklam seti günlük bütçesi 100 ₺ → 120 ₺/.test(sr[0].action) && mock.state.adsets.s1.daily_budget === '10000');
+  db.prepare("DELETE FROM actions WHERE node_id IS NOT NULL").run(); await a('PUT', '/meta/rules', { mode: 'live', budgetCap: 120, adsets: true });
+  sr = await setRuns();
+  ok('reklam seti bütçesi Meta\'da değişir (tavanla)', sr.length === 1 && sr[0].kind === 'up' && mock.state.adsets.s1.daily_budget === '12000' && (await a('GET', '/meta/nodes?level=adset')).body.nodes.find((q) => q.name === 'Geniş kitle').daily_budget === 120);
+  ok('reklam setinde bekleme süresi', (await setRuns()).length === 0);
+  const rl = (await a('GET', '/rules?range=today')).body;
+  ok('işlem özeti tarih aralığına göre', rl.counts.up >= 1 && rl.log.some((l) => l.node_id && /Geniş kitle/.test(l.campaign_name)) && (await a('GET', '/rules?range=yesterday')).body.log.length === 0);
+  delete mock.state.adsets.s1.daily_budget; await a('PUT', '/meta/rules', { mode: 'live', adsets: false }); db.prepare("DELETE FROM actions WHERE business_id = ?").run(scRow.business_id); await a('POST', '/meta/sync');
   // --- Hedef kitleler ---
   const auds = async () => (await a('GET', '/meta/audiences')).body;
   ok('kitle listesi', (await auds()).audiences.length === 1 && (await auds()).audiences[0].type === 'Müşteri listesi' && (await auds()).audiences[0].low === 2000);

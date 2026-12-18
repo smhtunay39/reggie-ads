@@ -103,10 +103,12 @@ r.delete('/campaigns/:id', write, wrap(async (req, res) => {
 
 // ---- Otomatik kurallar ----
 r.get('/rules', (req, res) => {
-  const on = new Set(db.prepare('SELECT rule_id FROM rules WHERE business_id = ? AND enabled = 1').all(bid(req)).map((q) => q.rule_id));
+  const on = new Set(db.prepare('SELECT rule_id FROM rules WHERE business_id = ? AND enabled = 1').all(bid(req)).map((q) => q.rule_id)), p = period(req.query);
   res.json({
     rules: rules.RULES.map(({ test, factor, ...rest }) => ({ ...rest, enabled: on.has(rest.id) })),
-    log: db.prepare('SELECT at, campaign_name, platform, rule, action, kind FROM actions WHERE business_id = ? ORDER BY id DESC LIMIT 50').all(bid(req)),
+    period: p,
+    counts: Object.fromEntries(db.prepare("SELECT kind, COUNT(*) n FROM actions WHERE business_id = ? AND date(at, '+3 hours') BETWEEN ? AND ? GROUP BY kind").all(bid(req), p.from, p.to).map((x) => [x.kind, x.n])),
+    log: db.prepare("SELECT at, campaign_name, platform, rule, action, kind, node_id FROM actions WHERE business_id = ? AND date(at, '+3 hours') BETWEEN ? AND ? ORDER BY id DESC LIMIT 300").all(bid(req), p.from, p.to),
     limit: billing.state(bid(req)).limits.max_rules,
   });
 });

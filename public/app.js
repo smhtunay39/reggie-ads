@@ -280,23 +280,26 @@ const SCREENS = {
   },
 
   async opt() {
-    const d = await api('GET', '/rules'), m = await api('GET', '/meta/status'), owner = S.me.role === 'owner', onCount = d.rules.filter((r) => r.enabled).length, cnt = (k) => d.log.filter((l) => l.kind === k).length;
+    const d = await api('GET', '/rules?' + rangeQ()), m = await api('GET', '/meta/status'), owner = S.me.role === 'owner', onCount = d.rules.filter((r) => r.enabled).length, cnt = (k) => d.counts[k] || 0;
     const [flt, fltTabs] = tabs('Kural türü', ['Tüm kurallar', 'ROAS tabanlı', 'EBM tabanlı']);
     // Meta kampanyaları için kural modu: gerçek paraya dokunduğu için ayrı ve varsayılan olarak kapalı.
     const MODE = { off: 'Kapalı', dry: 'Öneri', live: 'Canlı' }, modeDesc = { off: 'Kurallar Meta kampanyalarına dokunmuyor.', dry: 'Kurallar ne yapacağını işlem geçmişine "Öneri" olarak yazıyor, Meta\'da hiçbir şey değişmiyor.', live: 'Kurallar Meta\'da kampanya bütçesini değiştiriyor, kampanya durdurup açıyor.' };
-    const setMode = (mode, cap) => api('PUT', '/meta/rules', { mode, budgetCap: cap === undefined ? m.budgetCap : cap });
+    const setMode = (mode, cap, adsets) => api('PUT', '/meta/rules', { mode, budgetCap: cap === undefined ? m.budgetCap : cap, adsets: adsets === undefined ? m.rulesAdsets : adsets });
     const pickMode = (label) => { const mode = Object.keys(MODE).find((k) => MODE[k] === label);
       if (mode === 'live') modal('Canlı moda geç', [], 'Canlı modu aç', () => setMode('live'), 'Açık kurallar Meta\'daki gerçek kampanyaların bütçesini değiştirecek, kampanya durdurup açacak. Önce "Öneri" modunda birkaç gün sonuçlara bakman önerilir.');
       else act(() => setMode(mode))(); };
     const metaBox = m.connected && m.account ? box({ title: 'Meta kampanyalarında kurallar', desc: modeDesc[m.rulesMode], body:
       (owner ? seg('Meta kural modu', Object.values(MODE), MODE[m.rulesMode], pickMode) : `<div>${tag(MODE[m.rulesMode], 'info')}</div>`) +
       (m.canWrite ? '' : note('Canlı mod için Meta bağlantısında yönetme izni gerekir (Entegrasyon ekranı).', 'warn')) +
+      (owner && m.rulesMode !== 'off' ? `<div class="rowact" style="justify-content:flex-start">${toggle(m.rulesAdsets, 'Kurallar reklam setlerine de uygulansın', act(() => setMode(m.rulesMode, undefined, !m.rulesAdsets)))}<span><b>Reklam setlerine de uygula</b><br><span class="small muted">Bütçesi reklam setinde olan kampanyalarda kurallar seti hedefler: set bütçesini değiştirir, seti durdurur ya da açar. Aynı bekleme süreleri ve tavan geçerlidir.</span></span></div>` : '') +
       (owner ? form([{ name: 'cap', label: 'Kampanya başına günlük bütçe tavanı (₺, boş bırakılırsa tavan yok)', type: 'number', value: m.budgetCap ?? '', required: false, ph: 'Örn. 500' }], 'Tavanı kaydet', act((v) => setMode(m.rulesMode, v.cap === '' ? null : Number(v.cap)), 'Bütçe tavanı kaydedildi.')) : '') }) : '';
     const groups = { 'Artırma': 'İyi giden kampanyalara daha fazla bütçe.', 'Azaltma': 'Verimi düşen kampanyalardan bütçe çek.', 'Kapatma': 'Para yakan kampanyaları durdur.', 'Açma': 'Toparlanan kampanyaları yeniden yayına al.' };
-    return kpis([['Açık kural', onCount + ' / ' + d.limit, 'Paket limiti'], ['Bütçe artırma', n(cnt('up')), 'Son 50 işlemde'], ['Bütçe azaltma', n(cnt('down'))], ['Kapatma', n(cnt('off'))], ['Açma', n(cnt('on'))]]) +
+    return kpis([['Açık kural', onCount + ' / ' + d.limit, 'Paket limiti'], ['Bütçe artırma', n(cnt('up')), rangeLabel()], ['Bütçe azaltma', n(cnt('down'))], ['Kapatma', n(cnt('off'))], ['Açma', n(cnt('on'))], ['Öneri', n(cnt('dry')), 'Uygulanmadı']]) +
       note('Açık kurallar saatte bir kendiliğinden çalışır. Aynı kampanyaya 24 saatte en fazla bir işlem, bütçesine 72 saatte en fazla bir değişiklik yapılır.', '', 'Şimdi çalıştır', act(() => api('POST', '/rules-run'), (r) => (r.done.length ? r.done.length + ' kampanyada işlem yapıldı.' : 'Kurallara uyan kampanya yok, işlem yapılmadı.'))) + metaBox + fltTabs +
       Object.keys(groups).map((g) => { const items = d.rules.filter((r) => r.group === g && (flt === 'Tüm kurallar' || flt.startsWith(r.basis))); return items.length ? box({ title: g + ' kuralları', desc: groups[g], body: cards(items.map((r) => ({ tag: r.basis + ' tabanlı', kind: r.basis === 'ROAS' ? 'info' : 'warn', title: r.title, desc: r.desc, foot: `<b class="small">${r.enabled ? 'Açık' : 'Kapalı'}</b>` + toggle(r.enabled, 'Kural açık: ' + r.title, act(() => api('PUT', '/rules/' + r.id, { enabled: !r.enabled }))) })), 300) }) : ''; }).join('') +
-      box({ title: 'İşlem geçmişi', desc: 'Sistemin yaptığı son işlemler', body: table([['Zaman'], ['Kampanya'], ['Platform'], ['Kural'], ['İşlem']], d.log.map((l) => [stamp(l.at), esc(l.campaign_name), platCell(l.platform), esc(l.rule), esc(l.action)]), 'Henüz işlem yok.') });
+      (() => { const [hf, hfTabs] = tabs('Geçmiş', ['Tümü', 'Uygulanan', 'Öneri', 'Hata']), keep = { 'Tümü': () => true, 'Uygulanan': (l) => ['up', 'down', 'off', 'on'].includes(l.kind), 'Öneri': (l) => l.kind === 'dry', 'Hata': (l) => l.kind === 'error' }[hf], rows = d.log.filter(keep);
+        const KIND = { up: ['Bütçe artırma', 'ok'], down: ['Bütçe azaltma', 'warn'], off: ['Kapatma', 'bad'], on: ['Açma', 'ok'], dry: ['Öneri', 'info'], error: ['Hata', 'bad'] };
+        return box({ title: 'İşlem geçmişi', desc: rangeLabel() + ' · ' + rows.length + ' işlem' + (d.log.length >= 300 ? ' (son 300)' : ''), body: hfTabs + table([['Zaman'], ['Tür'], ['Kampanya / reklam seti'], ['Kural'], ['İşlem']], rows.map((l) => [stamp(l.at), tag((KIND[l.kind] || [l.kind, ''])[0], (KIND[l.kind] || [0, 'info'])[1]), esc(l.campaign_name) + `<small>${l.node_id ? 'Reklam seti' : 'Kampanya'} · ${esc(l.platform || '')}</small>`, esc(l.rule), esc(l.action)]), 'Bu aralıkta işlem yok.', 820) }); })();
   },
 
   async chat() {
