@@ -88,15 +88,22 @@ async function sync(bid) {
   // Çok satanlar: son 7 günde reklamlara bağlanan satın almalar, ürün kırılımıyla.
   try {
     const sold = await M.all(bid, M.account(bid) + '/insights', { level: 'account', breakdowns: 'product_id', fields: 'actions', date_preset: 'last_7d', limit: '500' });
-    const all = db.prepare('SELECT id, retailer_id, name FROM cat_products WHERE business_id = ? AND catalog_id = (SELECT m.catalog_id FROM meta_connections m WHERE m.business_id = cat_products.business_id)').all(bid), byRid = new Map(all.map((p) => [p.retailer_id, p])), byName = new Map(all.map((p) => [p.name, p]));
-    const count = new Map();
+    const all = db.prepare('SELECT id, ext_id, retailer_id, name FROM cat_products WHERE business_id = ? AND catalog_id = ?').all(bid, c.catalog_id), norm = (t) => String(t || '').trim().toLocaleLowerCase('tr');
+    const byKey = new Map(); for (const p of all) for (const k of [p.retailer_id, p.ext_id, p.name]) if (k && !byKey.has(norm(k))) byKey.set(norm(k), p);
+    const count = new Map(), missed = []; let withSales = 0;
     for (const r of sold) {
       const key = String(r.product_id || ''), n = M.purchases(r);
       if (!key || n < 1) continue;
-      // Meta bu alanı "Ürün adı, ürün kimliği" biçiminde döndürür; yalnızca kimlik ya da yalnızca ad gelirse de eşleştirilir.
-      const cut = key.lastIndexOf(', '), p = byRid.get(key) || (cut > 0 && byRid.get(key.slice(cut + 2))) || byName.get(key) || (cut > 0 && byName.get(key.slice(0, cut)));
-      if (p) count.set(p.id, (count.get(p.id) || 0) + n);
+      withSales++;
+      // Meta bu alanı çoğunlukla "Ürün adı, ürün kimliği" biçiminde döndürür; tek başına kimlik ya da ad gelirse de eşleştirilir.
+      const cut = key.lastIndexOf(','), parts = cut > 0 ? [key, key.slice(cut + 1), key.slice(0, cut)] : [key];
+      const p = parts.map((k) => byKey.get(norm(k))).find(Boolean);
+      if (p) count.set(p.id, (count.get(p.id) || 0) + n); else if (missed.length < 3) missed.push(key.slice(0, 80));
     }
+    // Sonuç boş kalırsa nedeni görünür olsun: veri hiç gelmedi mi, satış yok mu, yoksa ürünlerle eşleşmedi mi?
+    if (!count.size) notes.push(!sold.length ? 'Çok satanlar: Meta son 7 gün için ürün bazında veri döndürmedi (ürün kırılımı yalnızca katalog reklamlarında oluşur).'
+      : !withSales ? `Çok satanlar: Meta ${sold.length} ürün satırı döndürdü ama hiçbirinde satın alma yok. Örnek satır: ${JSON.stringify(sold[0]).slice(0, 220)}`
+        : `Çok satanlar: ${withSales} üründe satış var ama bu katalogdaki ürünlerle eşleşmedi. Örnek ürün kimlikleri: ${missed.join(' | ')}. Satışlar başka bir kataloğun ürünlerine ait olabilir.`);
     tx(() => { db.prepare('UPDATE cat_products SET sold7 = 0 WHERE business_id = ? AND catalog_id = ?').run(bid, c.catalog_id); for (const [id, n] of count) db.prepare('UPDATE cat_products SET sold7 = ? WHERE id = ?').run(n, id); });
   } catch (e) { notes.push('Satış verisi çekilemedi: ' + e.message); }
   // Otomatik setler.
