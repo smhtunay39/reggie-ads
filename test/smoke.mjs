@@ -56,7 +56,7 @@ try {
   Object.assign(process.env, { META_APP_ID: 'app1', META_APP_SECRET: 'sir', APP_URL: 'https://ads.test', META_GRAPH_URL: mock.base(), META_DIALOG_URL: mock.base() });
   ok('üye bağlayamaz', (await ece('POST', '/meta/connect')).status === 403);
   const dlg = new URL((await a('POST', '/meta/connect')).body.url);
-  ok('giriş adresi', dlg.pathname === '/v27.0/dialog/oauth' && dlg.searchParams.get('client_id') === 'app1' && dlg.searchParams.get('scope') === 'ads_read,ads_management,pages_show_list,pages_read_engagement,business_management,instagram_basic,catalog_management' && dlg.searchParams.get('redirect_uri') === 'https://ads.test/api/meta/callback');
+  ok('giriş adresi', dlg.pathname === '/v27.0/dialog/oauth' && dlg.searchParams.get('client_id') === 'app1' && dlg.searchParams.get('scope') === 'ads_read,ads_management,pages_show_list,pages_read_engagement,business_management,catalog_management' && dlg.searchParams.get('redirect_uri') === 'https://ads.test/api/meta/callback');
   ok('uydurma state reddi', (await cb(a, 'code=iyi-kod&state=uydurma')).endsWith('meta=gecersiz'));
   const stB = new URL((await a('POST', '/meta/connect')).body.url).searchParams.get('state');
   ok('başka işletme state kullanamaz', (await cb(b, 'code=iyi-kod&state=' + stB)).endsWith('meta=gecersiz') && (await b('GET', '/meta/status')).body.connected === false);
@@ -164,6 +164,7 @@ try {
   mock.created.length = 0; mock.state.failAt = 'adcreatives';
   const broke = await a('POST', '/meta/publish', { ...pub, name: 'Yarım kalan' }); mock.state.failAt = null;
   ok('yarıda kalan kampanya geri alınır', broke.status === 502 && /Reklam içeriği adımında/.test(broke.body.error) && /silindi/.test(broke.body.error) && mock.deleted.length === 1 && !(await metaCamp('Yarım kalan')));
+  ok('Instagram izni yalnızca istenirse', new URL((await a('POST', '/meta/connect', { instagram: true })).body.url).searchParams.get('scope').endsWith(',instagram_basic'));
   ok('temel izinlerle bağlanma', new URL((await a('POST', '/meta/connect', { basic: true })).body.url).searchParams.get('scope') === 'ads_read,ads_management,pages_show_list,pages_read_engagement,business_management');
   // --- İstek sınırı: tam geçmiş günde bir, aradakiler kısa aralık ---
   const rangeOfLast = () => { const h = mock.ranges[mock.ranges.length - 1]; return Math.round((Date.parse(h.until) - Date.parse(h.since)) / 86400000) + 1; };

@@ -13,7 +13,9 @@ const configured = () => { const c = cfg(); return !!(c.id && c.secret && c.base
 const redirectUri = () => cfg().base + '/api/meta/callback';
 // Instagram ve katalog izinleri Meta uygulamasına eklenmemişse izin ekranı hata verir; o durumda temel izinlerle bağlanılır.
 const BASIC_SCOPE = 'ads_read,ads_management,pages_show_list,pages_read_engagement,business_management';
-const SCOPE = 'ads_read,ads_management,pages_show_list,pages_read_engagement,business_management,instagram_basic,catalog_management';
+const SCOPE = BASIC_SCOPE + ',catalog_management';
+// Instagram gönderilerini okuma izni Meta uygulamasında ayrı bir kullanım durumu ister; yalnızca istenirse talep edilir.
+const INSTAGRAM_SCOPE = SCOPE + ',instagram_basic';
 const DAYS = Math.min(365, Math.max(30, Number(process.env.META_SYNC_DAYS) || 90)); // panelde tutulan günlük geçmiş
 const { period, dayOf } = require('./period');
 
@@ -267,7 +269,7 @@ r.get('/status', (req, res) => {
   res.json({
     configured: configured(), redirectUri: configured() ? redirectUri() : null, connected: !!c,
     userName: c ? c.user_name : null, account: c && c.account_id ? { id: c.account_id, name: c.account_name, currency: c.currency } : null,
-    canWrite: canWrite(c), canPublish: canPublish(c), missing: c ? SCOPE.split(',').filter((x) => !String(c.scopes || '').split(',').includes(x)) : [], rulesMode: ruleOptions(req.business.id).mode, budgetCap: c ? c.budget_cap : null,
+    canWrite: canWrite(c), canPublish: canPublish(c), instagram: !!c && String(c.scopes || '').split(',').includes('instagram_basic'), missing: c ? SCOPE.split(',').filter((x) => !String(c.scopes || '').split(',').includes(x)) : [], rulesMode: ruleOptions(req.business.id).mode, budgetCap: c ? c.budget_cap : null,
     expiresAt: c ? c.expires_at : null, lastSync: c ? c.last_sync : null, lastError: c ? c.last_error : null,
     campaigns: db.prepare("SELECT COUNT(*) n FROM campaigns WHERE business_id = ? AND source = 'meta'").get(req.business.id).n,
     hasDemo: !!db.prepare("SELECT 1 FROM campaigns WHERE business_id = ? AND source = 'demo' LIMIT 1").get(req.business.id),
@@ -279,7 +281,7 @@ r.post('/connect', requireOwner, requireWritable, (req, res) => {
   db.prepare('DELETE FROM oauth_states WHERE created_at < ?').run(addDays(now(), -1));
   const state = randomToken();
   db.prepare('INSERT INTO oauth_states (state, business_id, user_id, created_at) VALUES (?,?,?,?)').run(state, req.business.id, req.user.id, now());
-  res.json({ url: DIALOG() + '?' + new URLSearchParams({ client_id: cfg().id, redirect_uri: redirectUri(), state, scope: req.body && req.body.basic ? BASIC_SCOPE : SCOPE, response_type: 'code' }) });
+  res.json({ url: DIALOG() + '?' + new URLSearchParams({ client_id: cfg().id, redirect_uri: redirectUri(), state, scope: req.body && req.body.basic ? BASIC_SCOPE : req.body && req.body.instagram ? INSTAGRAM_SCOPE : SCOPE, response_type: 'code' }) });
 });
 
 r.get('/accounts', wrap(async (req, res) => {
