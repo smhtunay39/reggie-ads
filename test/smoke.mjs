@@ -166,6 +166,31 @@ try {
   ok('yarıda kalan kampanya geri alınır', broke.status === 502 && /Reklam içeriği adımında/.test(broke.body.error) && /silindi/.test(broke.body.error) && mock.deleted.length === 1 && !(await metaCamp('Yarım kalan')));
   ok('Instagram izni yalnızca istenirse', new URL((await a('POST', '/meta/connect', { instagram: true })).body.url).searchParams.get('scope').endsWith(',instagram_basic'));
   ok('temel izinlerle bağlanma', new URL((await a('POST', '/meta/connect', { basic: true })).body.url).searchParams.get('scope') === 'ads_read,ads_management,pages_show_list,pages_read_engagement,business_management');
+  // --- Hedef kitleler ---
+  const auds = async () => (await a('GET', '/meta/audiences')).body;
+  ok('kitle listesi', (await auds()).audiences.length === 1 && (await auds()).audiences[0].type === 'Müşteri listesi' && (await auds()).audiences[0].low === 2000);
+  mock.created.length = 0;
+  const wa = await a('POST', '/meta/audiences', { kind: 'website', event: 'Purchase', days: 60 }), waRule = JSON.parse(mock.created[0].body.rule).inclusions.rules[0];
+  ok('site kitlesi: son 60 gün alışveriş yapanlar', wa.status === 200 && wa.body.name === 'Alışveriş yapanlar · son 60 gün' && waRule.event_sources[0].id === 'px1' && waRule.retention_seconds === 60 * 86400 && waRule.filter.filters[0].value === 'Purchase' && mock.created[0].body.prefill === '1');
+  await a('POST', '/meta/audiences', { kind: 'website', event: 'all', days: 30 });
+  ok('tüm ziyaretçiler url kuralı kullanır', JSON.parse(mock.created[1].body.rule).inclusions.rules[0].filter.filters[0].field === 'url');
+  await a('POST', '/meta/audiences', { kind: 'instagram', page_id: 'p1', days: 365 });
+  ok('Instagram etkileşim kitlesi', JSON.parse(mock.created[2].body.rule).inclusions.rules[0].event_sources[0].type === 'ig_business' && JSON.parse(mock.created[2].body.rule).inclusions.rules[0].filter.filters[0].value === 'ig_business_profile_all');
+  ok('kitle doğrulaması', (await a('POST', '/meta/audiences', { kind: 'website', event: 'Purchase', days: 400 })).status === 400 && (await a('POST', '/meta/audiences', { kind: 'website', event: 'Hack', days: 30 })).status === 400 && (await a('POST', '/meta/audiences', { kind: 'instagram', page_id: 'p2', days: 30 })).status === 400);
+  const la = await a('POST', '/meta/audiences', { kind: 'lookalike', origin_id: wa.body.id, ratio: 3 }), laBody = mock.created[mock.created.length - 1].body;
+  ok('benzer kitle', la.status === 200 && laBody.subtype === 'LOOKALIKE' && laBody.origin_audience_id === wa.body.id && JSON.parse(laBody.lookalike_spec).ratio === 0.03 && JSON.parse(laBody.lookalike_spec).country === 'TR');
+  ok('benzer kitle doğrulaması', (await a('POST', '/meta/audiences', { kind: 'lookalike', origin_id: '123', ratio: 3 })).status === 400 && (await a('POST', '/meta/audiences', { kind: 'lookalike', origin_id: wa.body.id, ratio: 30 })).status === 400 && (await a('POST', '/meta/audiences', { kind: 'lookalike', origin_id: la.body.id, ratio: 1 })).status === 400);
+  mock.state.noTos = true; const tos = await a('POST', '/meta/audiences', { kind: 'website', event: 'AddToCart', days: 14 }); mock.state.noTos = false;
+  ok('kitle koşulları kabul edilmemişse yol gösterir', tos.status === 502 && /koşullarını bir kez kabul/.test(tos.body.error));
+  ok('ilgi alanı araması', (await a('GET', '/meta/interests?q=çorap')).body.interests[0].name === 'Çorap' && (await a('GET', '/meta/interests?q=a')).body.interests.length === 0);
+  const pr = await a('POST', '/meta/presets', { name: 'Kadın 25-45 çorap', age_min: 25, age_max: 45, gender: 'female', interests: [{ id: '6003107902433', name: 'Çorap' }, { id: 'x', name: 'bozuk' }], include: [{ id: wa.body.id, name: 'Alışveriş' }], exclude: [] });
+  ok('kayıtlı kitle', pr.status === 200 && (await auds()).presets[0].interests.length === 1 && (await auds()).presets[0].include[0].id === wa.body.id && (await a('POST', '/meta/presets', { name: 'x', age_min: 10 })).status === 400);
+  ok('kayıtlı kitle başka işletmeye görünmez', (await b('GET', '/meta/audiences')).body.presets.length === 0 && (await b('DELETE', '/meta/presets/' + pr.body.id)).status === 404);
+  mock.created.length = 0;
+  await a('POST', '/meta/publish', { ...pub, name: 'Kitleli', include_audiences: [wa.body.id, 'bozuk'], exclude_audiences: [la.body.id], interests: [{ id: '6003107902433', name: 'Çorap' }] });
+  const tg2 = JSON.parse(mock.created.find((x) => x.kind === 'adsets').body.targeting);
+  ok('kitle ve ilgi alanı reklam setine yazılır', tg2.custom_audiences.length === 1 && tg2.custom_audiences[0].id === wa.body.id && tg2.excluded_custom_audiences[0].id === la.body.id && tg2.flexible_spec[0].interests[0].id === '6003107902433');
+  ok('kitle silinir', (await a('DELETE', '/meta/audiences/' + la.body.id)).status === 200 && !(await auds()).audiences.some((q) => q.id === la.body.id) && (await a('DELETE', '/meta/audiences/999')).status === 404 && (await a('DELETE', '/meta/presets/' + pr.body.id)).status === 200);
   // --- İstek sınırı: tam geçmiş günde bir, aradakiler kısa aralık ---
   const rangeOfLast = () => { const h = mock.ranges[mock.ranges.length - 1]; return Math.round((Date.parse(h.until) - Date.parse(h.since)) / 86400000) + 1; };
   process.env.META_FULL_EVERY_HOURS = '24';

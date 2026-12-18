@@ -374,6 +374,96 @@ r.get('/assets', wrap(async (req, res) => {
   res.json({ ...(await assets(c)), currency: c.currency || 'TRY', ctas: CTAS });
 }));
 
+// ---- Hedef kitleler: Meta özel kitleleri (site, etkileşim, benzer) ve panelde kayıtlı hedefleme şablonları ----
+const AUD_EVENTS = { all: null, ViewContent: 'ViewContent', AddToCart: 'AddToCart', InitiateCheckout: 'InitiateCheckout', Purchase: 'Purchase' };
+const SUBTYPE = { WEBSITE: 'Site', ENGAGEMENT: 'Etkileşim', LOOKALIKE: 'Benzer', CUSTOM: 'Müşteri listesi', IG_BUSINESS: 'Instagram', VIDEO: 'Video', APP: 'Uygulama' };
+const audConn = (req) => { const c = conn(req.business.id); if (!c || !c.account_id) fail(409, 'Önce Meta hesabını bağla.'); if (!canWrite(c)) fail(409, NO_WRITE); return c; };
+const listAudiences = async (c) => (await graphAll('/act_' + c.account_id + '/customaudiences', { fields: 'id,name,subtype,approximate_count_lower_bound,approximate_count_upper_bound,delivery_status,operation_status,time_created,lookalike_spec', limit: '100' }, open(c.token_enc)))
+  .map((a) => ({ id: String(a.id), name: a.name || String(a.id), type: SUBTYPE[a.subtype] || a.subtype || '', subtype: a.subtype || '', low: Number(a.approximate_count_lower_bound) || 0, high: Number(a.approximate_count_upper_bound) || 0,
+    ready: !a.delivery_status || a.delivery_status.code === 200, status: (a.delivery_status && a.delivery_status.description) || (a.operation_status && a.operation_status.description) || '', created: a.time_created ? new Date(Number(a.time_created) * 1000).toISOString().slice(0, 10) : '' }));
+const presets = (bid) => db.prepare('SELECT id, name, spec, created_at FROM audience_presets WHERE business_id = ? ORDER BY id DESC').all(bid).map((p) => ({ id: p.id, name: p.name, created: p.created_at.slice(0, 10), ...JSON.parse(p.spec) }));
+const ids = (list) => (Array.isArray(list) ? list : []).map(String).filter((x) => /^\d{5,25}$/.test(x)).slice(0, 20);
+
+r.get('/audiences', wrap(async (req, res) => {
+  const c = conn(req.business.id);
+  if (!c || !c.account_id) return res.json({ connected: false, audiences: [], presets: presets(req.business.id) });
+  let audiences = [], error = null;
+  try { audiences = await listAudiences(c); } catch (e) { error = e.message; }
+  res.json({ connected: true, canWrite: canWrite(c), audiences, error, presets: presets(req.business.id) });
+}));
+
+r.post('/audiences', requireOwner, requireWritable, wrap(async (req, res) => {
+  const c = audConn(req), b = req.body || {}, accessToken = open(c.token_enc), acct = '/act_' + c.account_id;
+  const days = Math.round(Number(b.days)), secs = days * 86400;
+  let params;
+  if (b.kind === 'lookalike') {
+    const origin = (await listAudiences(c)).find((a) => a.id === String(b.origin_id)) || fail(400, 'Kaynak kitleyi seç.');
+    if (origin.subtype === 'LOOKALIKE') fail(400, 'Benzer kitleden benzer kitle oluşturulamaz.');
+    const pct = Math.round(Number(b.ratio));
+    if (!(pct >= 1 && pct <= 10)) fail(400, 'Benzerlik oranı %1 ile %10 arasında olmalı.');
+    params = { name: str(b.name, 120) || origin.name + ' · %' + pct + ' benzer (TR)', subtype: 'LOOKALIKE', origin_audience_id: origin.id, lookalike_spec: JSON.stringify({ ratio: pct / 100, country: 'TR' }) };
+  } else {
+    if (!(days >= 1)) fail(400, 'Gün sayısını yaz.');
+    const have = await assets(c);
+    let source, filter, label, max = 365;
+    if (b.kind === 'website') {
+      const pixel = have.pixels.find((p) => p.id === String(b.pixel_id)) || have.pixels[0] || fail(400, 'Bu reklam hesabında piksel yok.');
+      if (!(b.event in AUD_EVENTS)) fail(400, 'Olay türünü seç.');
+      source = { id: pixel.id, type: 'pixel' }; max = 180;
+      filter = AUD_EVENTS[b.event] ? { field: 'event', operator: 'eq', value: AUD_EVENTS[b.event] } : { field: 'url', operator: 'i_contains', value: '' };
+      label = { all: 'Site ziyaretçileri', ViewContent: 'Ürün görüntüleyenler', AddToCart: 'Sepete ekleyenler', InitiateCheckout: 'Ödemeye başlayanlar', Purchase: 'Alışveriş yapanlar' }[b.event];
+    } else if (b.kind === 'instagram' || b.kind === 'page') {
+      const page = have.pages.find((p) => p.id === String(b.page_id)) || have.pages[0] || fail(400, 'Sayfa bulunamadı.');
+      if (b.kind === 'instagram') { if (!page.instagram) fail(400, 'Bu sayfaya bağlı Instagram hesabı yok.'); source = { id: page.instagram.id, type: 'ig_business' }; filter = { field: 'event', operator: 'eq', value: 'ig_business_profile_all' }; label = 'Instagram ile etkileşenler'; }
+      else { source = { id: page.id, type: 'page' }; filter = { field: 'event', operator: 'eq', value: 'page_engaged' }; label = 'Facebook sayfasıyla etkileşenler'; }
+    } else fail(400, 'Kitle türünü seç.');
+    if (days > max) fail(400, 'Bu kitle türünde en fazla ' + max + ' gün seçilebilir.');
+    params = { name: str(b.name, 120) || label + ' · son ' + days + ' gün', prefill: '1',
+      rule: JSON.stringify({ inclusions: { operator: 'or', rules: [{ event_sources: [source], retention_seconds: secs, filter: { operator: 'and', filters: [filter] } }] } }) };
+  }
+  let made;
+  try { made = await graphPost(acct + '/customaudiences', params, accessToken); }
+  catch (e) { fail(e.status === 429 ? 429 : 502, e.message + (/terms|koşul|tos/i.test(e.message) ? ' Meta Reklam Yöneticisi → Kitleler bölümünde özel kitle koşullarını bir kez kabul etmen gerekiyor.' : '')); }
+  audit(req.user.id, req.business.id, 'meta_kitle', params.name);
+  res.json({ ok: true, id: String(made.id), name: params.name });
+}));
+
+r.delete('/audiences/:id', requireOwner, requireWritable, wrap(async (req, res) => {
+  const c = audConn(req), a = (await listAudiences(c)).find((x) => x.id === String(req.params.id)) || fail(404, 'Kitle bulunamadı.');
+  await graphDelete('/' + a.id, open(c.token_enc));
+  audit(req.user.id, req.business.id, 'meta_kitle_sil', a.name);
+  res.json({ ok: true });
+}));
+
+// İlgi alanı araması (detaylı hedefleme).
+r.get('/interests', wrap(async (req, res) => {
+  const c = conn(req.business.id), q = str(req.query.q, 60);
+  if (!c || !c.account_id) fail(409, 'Önce Meta hesabını bağla.');
+  if (q.length < 2) return res.json({ interests: [] });
+  const rows = (await graph('/search', { type: 'adinterest', q, limit: '20', locale: 'tr_TR' }, open(c.token_enc))).data || [];
+  res.json({ interests: rows.map((x) => ({ id: String(x.id), name: x.name, size: Number(x.audience_size_upper_bound || x.audience_size) || 0, topic: x.topic || '' })) });
+}));
+
+// Kayıtlı hedefleme şablonu: panelde tutulur, kampanya oluştururken reklam setine uygulanır.
+function presetSpec(b) {
+  const ageMin = Math.round(Number(b.age_min) || 18), ageMax = Math.round(Number(b.age_max) || 65);
+  if (ageMin < 18 || ageMax > 65 || ageMin > ageMax) fail(400, 'Yaş aralığı 18 ile 65 arasında olmalı.');
+  const interests = (Array.isArray(b.interests) ? b.interests : []).filter((x) => x && /^\d{5,25}$/.test(String(x.id))).slice(0, 25).map((x) => ({ id: String(x.id), name: str(x.name, 80) }));
+  const named = (list) => (Array.isArray(list) ? list : []).filter((x) => x && /^\d{5,25}$/.test(String(x.id))).slice(0, 20).map((x) => ({ id: String(x.id), name: str(x.name, 120) }));
+  return { age_min: ageMin, age_max: ageMax, gender: ['male', 'female'].includes(b.gender) ? b.gender : 'all', interests, include: named(b.include), exclude: named(b.exclude) };
+}
+r.post('/presets', requireWritable, (req, res) => {
+  const name = str(req.body.name, 80) || fail(400, 'Kitleye bir isim ver.'), spec = presetSpec(req.body);
+  if (db.prepare('SELECT COUNT(*) n FROM audience_presets WHERE business_id = ?').get(req.business.id).n >= 50) fail(409, 'En fazla 50 kayıtlı kitle tutulabilir.');
+  const id = db.prepare('INSERT INTO audience_presets (business_id, name, spec, created_at) VALUES (?,?,?,?)').run(req.business.id, name, JSON.stringify(spec), now()).lastInsertRowid;
+  res.json({ ok: true, id: Number(id) });
+});
+r.delete('/presets/:id', requireWritable, (req, res) => {
+  const out = db.prepare('DELETE FROM audience_presets WHERE id = ? AND business_id = ?').run(Number(req.params.id), req.business.id);
+  if (!out.changes) fail(404, 'Kayıtlı kitle bulunamadı.');
+  res.json({ ok: true });
+});
+
 // Reklam yapılabilecek mevcut gönderiler: Facebook sayfası ya da bağlı Instagram hesabı.
 r.get('/posts', wrap(async (req, res) => {
   const c = conn(req.business.id);
@@ -406,6 +496,9 @@ r.post('/publish', requireOwner, requireWritable, wrap(async (req, res) => {
   const gender = { male: [1], female: [2] }[b.gender] || null;
   let end = null;
   if (b.end_date) { if (!/^\d{4}-\d{2}-\d{2}$/.test(b.end_date) || b.end_date <= dayOf(0)) fail(400, 'Bitiş tarihi bugünden sonra olmalı.'); end = b.end_date + 'T23:59:00+0300'; }
+  // Hedefleme ekleri: dahil / hariç özel kitleler ve ilgi alanları.
+  const inc = ids(b.include_audiences), exc = ids(b.exclude_audiences);
+  const interests = (Array.isArray(b.interests) ? b.interests : []).filter((x) => x && /^\d{5,25}$/.test(String(x.id))).slice(0, 25).map((x) => ({ id: String(x.id), name: str(x.name, 80) }));
   // Kreatif kaynağı: yüklenen görsel, mevcut Facebook / Instagram gönderisi ya da katalog.
   const source = ['upload', 'post_fb', 'post_ig', 'catalog'].includes(b.source) ? b.source : 'upload';
   const cta = CTAS.includes(b.cta) ? b.cta : 'LEARN_MORE', description = str(b.description, 100);
@@ -450,6 +543,9 @@ r.post('/publish', requireOwner, requireWritable, wrap(async (req, res) => {
     const targeting = { geo_locations: { countries: ['TR'] }, age_min: ageMin, targeting_automation: { advantage_audience: adv ? 1 : 0 } };
     if (!adv) targeting.age_max = ageMax;
     if (gender) targeting.genders = gender;
+    if (inc.length) targeting.custom_audiences = inc.map((id) => ({ id }));
+    if (exc.length) targeting.excluded_custom_audiences = exc.map((id) => ({ id }));
+    if (interests.length) targeting.flexible_spec = [{ interests }];
     const set = { name: str(b.adset_name, 120) || name + ' · reklam seti', campaign_id: campaignId, status: 'PAUSED', billing_event: 'IMPRESSIONS', optimization_goal: o.goal, targeting: JSON.stringify(targeting) };
     if (!cbo) Object.assign(set, { daily_budget: minor, bid_strategy: 'LOWEST_COST_WITHOUT_CAP' });
     if (pset) set.promoted_object = JSON.stringify({ product_set_id: pset.id, custom_event_type: 'PURCHASE' });

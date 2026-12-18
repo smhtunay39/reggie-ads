@@ -45,6 +45,7 @@ const cards = (items, min) => `<div class="grid" style="--min:${min || 260}px">$
 function field(f) {
   const id = 'f-' + f.name + '-' + H.length;
   if (f.type === 'radio' || f.type === 'check') return `<fieldset class="field"><legend>${esc(f.label)}</legend><div class="choices">${f.opts.map((o) => { const [v, l] = Array.isArray(o) ? o : [o, o]; const sel = f.type === 'check' ? (f.value || []).includes(v) : f.value === v; return `<label><input type="${f.type === 'check' ? 'checkbox' : 'radio'}" name="${f.name}" value="${esc(v)}"${sel ? ' checked' : ''}><span>${esc(l)}</span></label>`; }).join('')}</div></fieldset>`;
+  if (f.type === 'select') return `<div class="field"><label for="${id}">${esc(f.label)}</label><select id="${id}" name="${f.name}">${f.opts.map(([v, l]) => `<option value="${esc(v)}"${f.value === v ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></div>`;
   const attrs = `id="${id}" name="${f.name}" placeholder="${esc(f.ph || '')}"${f.required === false ? '' : ' required'}`;
   return `<div class="field"><label for="${id}">${esc(f.label)}</label>${f.type === 'area' ? `<textarea ${attrs} rows="3">${esc(f.value || '')}</textarea>` : `<input type="${f.type || 'text'}" ${attrs} value="${esc(f.value ?? '')}"${f.type === 'number' ? ' min="0" step="any"' : ''}${f.type === 'password' ? ' minlength="8" autocomplete="' + (f.auto || 'new-password') + '"' : ''}>`}</div>`;
 }
@@ -97,8 +98,10 @@ function pubImage(file) {
   });
 }
 async function publishWizard(ms) {
-  if (!S.pub) S.pub = { step: 0, max: 0, image: null, v: { objective: 'sales', budget_level: 'adset', daily_budget: 150, advantage: 'on', age_min: 18, age_max: 65, gender: 'all', cta: 'SHOP_NOW', name: S.draft.name || '' } };
-  const P = S.pub, v = P.v, as = P.assets || (P.assets = await api('GET', '/meta/assets'));
+  if (!S.pub) S.pub = { step: 0, max: 0, image: null, v: { objective: 'sales', budget_level: 'adset', daily_budget: 150, advantage: 'on', age_min: 18, age_max: 65, gender: 'all', cta: 'SHOP_NOW', name: S.draft.name || '', aud: S.pubAud || '' } };
+  S.pubAud = '';
+  const P = S.pub, v = P.v, as = P.assets || (P.assets = await api('GET', '/meta/assets')), au = P.auds || (P.auds = await api('GET', '/meta/audiences').catch(() => ({ audiences: [], presets: [] })));
+  const audOpts = [['', 'Seçim yok (geniş kitle)']].concat(au.presets.map((x) => ['p:' + x.id, 'Kayıtlı: ' + x.name]), au.audiences.map((x) => ['c:' + x.id, x.type + ': ' + x.name]));
   const goStep = (i) => () => { pubGrab(); if (i <= P.max) { P.step = i; render(); } };
   const next = (check) => (vals) => { Object.assign(v, vals); delete v.file; const err = check && check(); if (err) return toast(err, true); P.step++; P.max = Math.max(P.max, P.step); render(); };
   const back = `<div>${btn('Geri', goStep(P.step - 1), 'ghost sm')}</div>`;
@@ -116,6 +119,7 @@ async function publishWizard(ms) {
     return head + box({ title: 'Reklam seti', desc: 'Kime ve nasıl gösterilecek', body: form([
       { name: 'adset_name', label: 'Reklam seti adı (isteğe bağlı)', value: v.adset_name || '', required: false, ph: 'Boş bırakılırsa kampanya adından üretilir' },
     ].concat(sales ? [{ name: 'pixel_id', label: 'Satışları ölçecek piksel', type: 'radio', value: v.pixel_id || as.pixels[0].id, opts: as.pixels.map((x) => [x.id, x.name]) }] : []).concat([
+      { name: 'aud', label: 'Hedef kitle (kayıtlı kitle seçilirse yaş, cinsiyet ve ilgi alanları ondan alınır)', type: 'select', value: v.aud || '', opts: audOpts },
       { name: 'advantage', label: 'Advantage+ kitle (Meta kitleyi kendisi genişletir)', type: 'radio', value: v.advantage, opts: [['on', 'Açık (önerilen)'], ['off', 'Kapalı, yaş aralığına sadık kal']] },
       { name: 'age_min', label: 'En düşük yaş', type: 'number', value: v.age_min },
       { name: 'age_max', label: 'En yüksek yaş (Advantage+ açıkken dikkate alınmaz)', type: 'number', value: v.age_max },
@@ -131,6 +135,8 @@ async function publishWizard(ms) {
   if (!SRC.some((x) => x[0] === v.source)) v.source = 'upload';
   const src = v.source, setSrc = (o) => { pubGrab(); v.source = SRC.find((x) => x[1] === o)[0]; v.post_id = ''; render(); };
   const srcSeg = `<div class="field"><span class="flabel">Kreatif kaynak</span>${seg('Kreatif kaynak', SRC.map((x) => x[1]), SRC.find((x) => x[0] === src)[1], setSrc)}${!hasCat && sales ? `<span class="small muted">${esc(as.catalogError ? 'Katalog okunamadı: ' + as.catalogError : 'Katalog seçeneği, bu reklam hesabının işletmesinde ürün seti olan bir katalog bulununca açılır. Entegrasyon ekranında eksik izin var mı kontrol et.')}</span>` : ''}</div>`;
+  // Sayfa seçimi gönderi listesini ve Instagram seçeneğini değiştirdiği için form dışında, anında uygulanır.
+  const pageSeg = `<div class="field"><span class="flabel">Hangi sayfa adına yayınlansın?</span><div class="choices">${as.pages.map((x) => `<button type="button" class="btn ghost sm${x.id === pg.id ? ' on' : ''}" aria-pressed="${x.id === pg.id}" ${on(() => { pubGrab(); v.page_id = x.id; v.post_id = ''; render(); })}>${esc(x.name + (x.instagram ? ' · @' + x.instagram.username : ' · Instagram bağlı değil'))}</button>`).join('')}</div></div>`;
   let media = '';
   if (src === 'upload') media = `<div class="field"><label for="pubfile">Reklam görseli (JPG ya da PNG, en az 600 × 600)</label><input id="pubfile" type="file" name="file" accept="image/jpeg,image/png" ${on(async (file) => { pubGrab(); P.image = await pubImage(file); render(); })}>${P.image ? `<img class="pubprev" alt="Seçilen reklam görseli" src="${esc(P.image.data)}"><span class="small muted">${esc(P.image.name)} · ${P.image.w} × ${P.image.h}</span>` : ''}</div>`;
   else if (src === 'post_fb' || src === 'post_ig') {
@@ -142,9 +148,8 @@ async function publishWizard(ms) {
   const catOpts = (as.catalogs || []).flatMap((k) => k.sets.map((x) => [k.id + ':' + x.id, k.name + ' › ' + x.name + ' (' + n(x.count) + ' ürün)']));
   const F = [
     { name: 'ad_name', label: 'Reklam adı (isteğe bağlı)', value: v.ad_name || '', required: false, ph: 'Boş bırakılırsa kampanya adından üretilir' },
-    { name: 'page_id', label: 'Hangi sayfa adına yayınlansın?', type: 'radio', value: pg.id, opts: as.pages.map((x) => [x.id, x.name + (x.instagram ? ' · @' + x.instagram.username : ' · Instagram bağlı değil')]) },
   ].concat(as.pixels.length ? [{ name: 'track', label: 'Takip: internet sitesi olayları (piksel)', type: 'radio', value: v.track || 'on', opts: [['on', 'Açık · ' + ((as.pixels.find((x) => x.id === v.pixel_id) || as.pixels[0]).name)], ['off', 'Kapalı']] }] : [])
-    .concat(src === 'catalog' ? [{ name: 'catset', label: 'Katalog ve ürün seti', type: 'radio', value: v.catset || catOpts[0][0], opts: catOpts }] : [])
+    .concat(src === 'catalog' ? [{ name: 'catset', label: 'Katalog ve ürün seti', type: 'select', value: v.catset || catOpts[0][0], opts: catOpts }] : [])
     .concat(src === 'post_fb' ? [] : src === 'post_ig' ? [] : [
       { name: 'text', label: 'Reklam metni', type: 'area', value: v.text || '', ph: 'Görselin üstünde görünen ana metin' },
       { name: 'headline', label: src === 'catalog' ? 'Başlık (boşsa ürün adı kullanılır)' : 'Başlık', value: v.headline || '', required: src !== 'catalog', ph: src === 'catalog' ? '{{product.name}}' : 'Örn. Yeni sezon çoraplar' },
@@ -156,12 +161,14 @@ async function publishWizard(ms) {
   const send = (vals) => { Object.assign(v, vals); delete v.file;
     if (src === 'upload' && !P.image) return toast('Reklam görseli seç.', true);
     if ((src === 'post_fb' || src === 'post_ig') && !v.post_id) return toast('Reklam yapılacak gönderiyi seç.', true);
-    const page = as.pages.find((x) => x.id === v.page_id) || as.pages[0], cs = String(v.catset || (catOpts[0] || [''])[0]).split(':');
+    const page = pg, cs = String(v.catset || (catOpts[0] || [''])[0]).split(':');
     modal('Meta\'ya gönder', [], 'Kapalı olarak oluştur', async () => {
-      const r = await api('POST', '/meta/publish', { ...v, source: src, page_id: page.id, pixel_id: v.pixel_id || (as.pixels[0] || {}).id || '', track: v.track !== 'off', catalog_id: cs[0], product_set_id: cs[1], advantage: v.advantage !== 'off', daily_budget: Number(v.daily_budget), age_min: Number(v.age_min), age_max: Number(v.age_max), image: src === 'upload' ? P.image.data : '' });
+      const pre = String(v.aud || '').startsWith('p:') ? au.presets.find((x) => 'p:' + x.id === v.aud) : null, one = String(v.aud || '').startsWith('c:') ? [v.aud.slice(2)] : [];
+      const tgt = pre ? { age_min: pre.age_min, age_max: pre.age_max, gender: pre.gender, interests: pre.interests, include_audiences: pre.include.map((x) => x.id), exclude_audiences: pre.exclude.map((x) => x.id) } : { age_min: Number(v.age_min), age_max: Number(v.age_max), include_audiences: one };
+      const r = await api('POST', '/meta/publish', { ...v, ...tgt, source: src, page_id: page.id, pixel_id: v.pixel_id || (as.pixels[0] || {}).id || '', track: v.track !== 'off', catalog_id: cs[0], product_set_id: cs[1], advantage: v.advantage !== 'off', daily_budget: Number(v.daily_budget), image: src === 'upload' ? P.image.data : '' });
       S.pub = null; S.draft = {}; S.plat = 'Meta'; toast('"' + r.name + '" Meta\'da kapalı olarak oluşturuldu.'); location.hash = '#/panel/ads';
     }, '"' + v.name + '" · ' + (PUB_GOALS.find((g) => g[0] === v.objective) || [])[1] + ' · günlük ' + tl(Number(v.daily_budget)) + ' · ' + SRC.find((x) => x[0] === src)[1] + ' · ' + page.name + (page.instagram ? ' ve @' + page.instagram.username : '') + '. Kampanya, reklam seti ve reklam Meta\'da kapalı olarak oluşturulacak; açana kadar harcama olmaz.'); };
-  return head + box({ title: 'Reklam', desc: 'İnsanların göreceği içerik', body: srcSeg + form(F, 'Meta\'ya gönder', send, media + back) +
+  return head + box({ title: 'Reklam', desc: 'İnsanların göreceği içerik', body: pageSeg + srcSeg + form(F, 'Meta\'ya gönder', send, media + back) +
     (src === 'catalog' ? '<p class="small muted">Katalog reklamında görseller ve fiyatlar katalogdan gelir. Metinlerde {{product.name}}, {{product.price}}, {{product.brand}} gibi alanları kullanabilirsin; Meta her ürün için doldurur.</p>' : src === 'post_fb' ? '<p class="small muted">Facebook gönderisi olduğu gibi reklam olur; metni ve bağlantısı gönderiden gelir.</p>' : '') });
 }
 
@@ -302,15 +309,56 @@ const SCREENS = {
   },
 
   async aud() {
-    const A = {
-      'AI önerisi': [['Geniş kitle: uygun fiyat arayanlar', 'Fiyat karşılaştıran, indirim takip eden kullanıcılar.'], ['Geniş kitle: marka takipçileri', 'Sektördeki bilinen markaları takip edenler.'], ['Geniş kitle: kategori ilgilileri', 'Ürün ve hizmet kategorine ilgi gösterenler.']],
-      'Detaylı': [['25–45 yaş, 10 km çevre', 'İşletmeye yakın oturan ana müşteri kitlesi.'], ['Ebeveynler', 'Çocuklu aileler.'], ['Yeni taşınanlar', 'Son 6 ayda bölgeye taşınmış kişiler.']],
-      'Benzer': [['%1 müşteri benzeri', 'Mevcut müşterilere en çok benzeyen dar kitle.'], ['%3 müşteri benzeri', 'Daha geniş, erişimi yüksek benzer kitle.']],
-      'Yeniden hedefleme': [['Site ziyaretçileri (30 gün)', 'Son 30 günde siteye girip işlem yapmayanlar.'], ['Sepeti terk edenler (14 gün)', 'Sepete ekleyip satın almayanlar.'], ['Profille etkileşenler (60 gün)', 'Instagram ya da Facebook profiliyle etkileşime girenler.']],
-    };
-    const [ty, tyTabs] = tabs('Kitle türü', Object.keys(A));
-    return seg('Platform', ['Meta', 'Google'], S.plat, (o) => { S.plat = o; render(); }) + tyTabs +
-      box({ title: ty, desc: 'Hazır kitle şablonları. Hesap bağlanınca sektörüne özel öneriler burada çıkacak.', body: cards(A[ty].map((a) => ({ tag: S.plat, kind: 'info', title: a[0], desc: a[1], foot: btn('Reklam oluştur', () => newCampaign({ audience: a[0], platforms: [S.plat] })) })), 300) });
+    const platSeg = seg('Platform', ['Meta', 'Google'], S.plat, (o) => { S.plat = o; render(); });
+    if (S.plat !== 'Meta') return platSeg + box({ title: 'Google kitleleri', body: note('Google Ads bağlantısı henüz yapılmadı. Bağlantı kurulunca Google tarafındaki kitleler (yeniden pazarlama listeleri, benzer segmentler) burada yönetilecek.', '') });
+    const d = await api('GET', '/meta/audiences'), owner = S.me.role === 'owner';
+    if (!d.connected) return platSeg + box({ title: 'Hedef kitle', body: note('Kitleleri görmek ve oluşturmak için önce Meta hesabını bağla.', 'warn', 'Entegrasyona git', () => go('#/panel/integ')) });
+    const [ty, tyTabs] = tabs('Kitle türü', ['Kitlelerim', 'Yeniden hedefleme', 'Benzer', 'Detaylı']);
+    const size = (a) => (a.high ? n(a.low) + ' – ' + n(a.high) : a.subtype === 'LOOKALIKE' ? 'hesaplanıyor' : '1.000\'den az'), useIt = (key) => () => { S.pub = null; S.pubAud = key; go('#/panel/new'); };
+    const made = (r) => { toast('"' + r.name + '" oluşturuldu. Meta kitleyi doldururken birkaç saat "hesaplanıyor" görünebilir.'); S.tabs['Kitle türü'] = 'Kitlelerim'; };
+    const err = d.error ? note('Meta kitleleri okunamadı: ' + d.error, 'bad') : '', ro = !d.canWrite || !owner ? note('Kitle oluşturmak ve silmek için işletme sahibi olmak ve Meta yönetme izni gerekir.', '') : '';
+    if (ty === 'Kitlelerim') return platSeg + tyTabs + err +
+      box({ title: 'Meta kitleleri', desc: d.audiences.length + ' kitle · reklam hesabında kayıtlı', body: table([['Kitle'], ['Tür'], ['Tahmini boyut', 1], ['Oluşturulma'], ['', 1]],
+        d.audiences.map((a) => [esc(a.name) + (a.status && !a.ready ? `<small>${esc(a.status)}</small>` : ''), tag(a.type, 'info'), size(a), a.created ? day(a.created) : '–',
+          `<div class="rowact">${btn('Reklam oluştur', useIt('c:' + a.id), 'ghost sm')}${owner && d.canWrite ? `<button type="button" class="icon danger" aria-label="${esc(a.name)} sil" ${on(() => modal('Kitle silinsin mi?', [], 'Kalıcı olarak sil', () => api('DELETE', '/meta/audiences/' + a.id), '"' + a.name + '" Meta\'dan kalıcı olarak silinecek. Bu kitleyi kullanan reklam setleri etkilenir.'))}>🗑</button>` : ''}</div>`]),
+        'Bu reklam hesabında henüz kitle yok. "Yeniden hedefleme" sekmesinden ilkini oluşturabilirsin.', 760) }) +
+      box({ title: 'Kayıtlı hedeflemeler', desc: 'Panelde saklanan yaş, cinsiyet, ilgi alanı ve kitle birleşimleri', body: table([['Ad'], ['İçerik'], ['', 1]],
+        d.presets.map((x) => [esc(x.name), esc([x.age_min + '–' + x.age_max + ' yaş', { all: 'herkes', female: 'kadın', male: 'erkek' }[x.gender], x.interests.length ? x.interests.map((q) => q.name).join(', ') : '', x.include.length ? 'dahil: ' + x.include.map((q) => q.name).join(', ') : '', x.exclude.length ? 'hariç: ' + x.exclude.map((q) => q.name).join(', ') : ''].filter(Boolean).join(' · ')),
+          `<div class="rowact">${btn('Reklam oluştur', useIt('p:' + x.id), 'ghost sm')}<button type="button" class="icon danger" aria-label="${esc(x.name)} sil" ${on(act(() => api('DELETE', '/meta/presets/' + x.id)))}>🗑</button></div>`]),
+        'Kayıtlı hedefleme yok. "Detaylı" sekmesinden oluşturabilirsin.', 640) });
+    if (ty === 'Yeniden hedefleme') {
+      const [srcT, srcTabs] = tabs('Kaynak', ['Site (piksel)', 'Instagram', 'Facebook sayfası']);
+      const kind = { 'Site (piksel)': 'website', Instagram: 'instagram', 'Facebook sayfası': 'page' }[srcT], site = kind === 'website';
+      return platSeg + tyTabs + ro + box({ title: 'Yeniden hedefleme kitlesi', desc: site ? 'Sitende belirli bir işlemi yapmış kişiler' : 'Hesabınla etkileşime girmiş kişiler', body: srcTabs + form(
+        (site ? [{ name: 'event', label: 'Kimler?', type: 'radio', value: 'Purchase', opts: [['Purchase', 'Alışveriş yapanlar'], ['InitiateCheckout', 'Ödemeye başlayanlar'], ['AddToCart', 'Sepete ekleyenler'], ['ViewContent', 'Ürün görüntüleyenler'], ['all', 'Tüm site ziyaretçileri']] }] : [])
+          .concat([{ name: 'days', label: 'Son kaç gün? (en fazla ' + (site ? 180 : 365) + ')', type: 'number', value: site ? 60 : 90 }, { name: 'name', label: 'Kitle adı (isteğe bağlı)', value: '', required: false, ph: 'Boş bırakılırsa kendiliğinden adlandırılır' }]),
+        'Kitleyi oluştur', async (v) => { made(await api('POST', '/meta/audiences', { kind, event: v.event, days: Number(v.days), name: v.name })); await render(); }) +
+        '<p class="small muted">Kitle Meta\'da oluşturulur ve kendiliğinden güncellenir: süresi dolan kişiler çıkar, yeni gelenler eklenir. Hariç tutmak için (örneğin alışveriş yapanları) "Detaylı" sekmesinde kayıtlı hedefleme oluştur.</p>' });
+    }
+    if (ty === 'Benzer') {
+      const seeds = d.audiences.filter((a) => a.subtype !== 'LOOKALIKE');
+      if (!seeds.length) return platSeg + tyTabs + box({ title: 'Benzer kitle', body: note('Benzer kitle bir kaynak kitleden üretilir. Önce "Yeniden hedefleme" sekmesinden bir kitle oluştur (örneğin son 60 gün alışveriş yapanlar).', 'warn') });
+      return platSeg + tyTabs + ro + box({ title: 'Benzer kitle', desc: 'Kaynak kitleye en çok benzeyen Türkiye\'deki kişiler', body: form([
+        { name: 'origin_id', label: 'Kaynak kitle', type: 'select', value: seeds[0].id, opts: seeds.map((a) => [a.id, a.type + ': ' + a.name + ' (' + size(a) + ')']) },
+        { name: 'ratio', label: 'Benzerlik oranı (küçük oran daha benzer, büyük oran daha geniş)', type: 'radio', value: '1', opts: [['1', '%1'], ['2', '%2'], ['3', '%3'], ['5', '%5'], ['10', '%10']] },
+        { name: 'name', label: 'Kitle adı (isteğe bağlı)', value: '', required: false },
+      ], 'Benzer kitleyi oluştur', async (v) => { made(await api('POST', '/meta/audiences', { kind: 'lookalike', origin_id: v.origin_id, ratio: Number(v.ratio), name: v.name })); await render(); }) +
+        '<p class="small muted">Kaynak kitlede en az 100 kişi olmalı; yoksa Meta reddeder.</p>' });
+    }
+    // Detaylı: yaş, cinsiyet, ilgi alanı, dahil / hariç kitlelerden kayıtlı hedefleme.
+    const B = S.audB || (S.audB = { v: { age_min: 18, age_max: 65, gender: 'all', name: '' }, interests: [], include: [], exclude: [], found: [], q: '' });
+    const grab = () => { const f = app.querySelector('form.f'); if (f) Object.assign(B.v, Object.fromEntries(new FormData(f))); };
+    const chip = (x, list) => `<span class="pill">${esc(x.name)}<button type="button" class="icon" aria-label="${esc(x.name)} kaldır" ${on(() => { grab(); B[list] = B[list].filter((q) => q.id !== x.id); render(); })}>✕</button></span>`;
+    const pickAud = (list, other) => d.audiences.length ? `<div class="choices">${d.audiences.map((a) => { const onn = B[list].some((q) => q.id === a.id); return `<button type="button" class="btn ghost sm${onn ? ' on' : ''}" aria-pressed="${onn}" ${on(() => { grab(); B[list] = onn ? B[list].filter((q) => q.id !== a.id) : B[list].concat([{ id: a.id, name: a.name }]); B[other] = B[other].filter((q) => q.id !== a.id); render(); })}>${esc(a.name)}</button>`; }).join('')}</div>` : '<span class="small muted">Henüz Meta kitlesi yok.</span>';
+    const search = `<form class="search" ${on(async (v) => { grab(); B.q = (v.q || '').trim(); B.found = B.q.length > 1 ? (await api('GET', '/meta/interests?q=' + encodeURIComponent(B.q))).interests : []; if (B.q.length > 1 && !B.found.length) toast('Bu aramada ilgi alanı bulunamadı.', true); render(); })}><input type="search" name="q" aria-label="İlgi alanı ara" placeholder="İlgi alanı ara: çorap, moda, spor…" value="${esc(B.q)}"><button class="btn sm">Ara</button></form>`;
+    const found = B.found.length ? `<div class="choices">${B.found.filter((x) => !B.interests.some((q) => q.id === x.id)).map((x) => `<button type="button" class="btn ghost sm" ${on(() => { grab(); B.interests.push({ id: x.id, name: x.name }); render(); })}>+ ${esc(x.name)}${x.size ? ' · ' + n(x.size) : ''}</button>`).join('')}</div>` : '';
+    return platSeg + tyTabs +
+      box({ title: 'İlgi alanları', desc: 'Kitleyi ilgi alanına göre daralt (isteğe bağlı)', body: `<div class="tools">${search}</div>` + found + (B.interests.length ? `<div class="crumbs" style="margin-top:14px">${B.interests.map((x) => chip(x, 'interests')).join('')}</div>` : '') }) +
+      box({ title: 'Kayıtlı hedefleme oluştur', desc: 'Kampanya oluştururken "Hedef kitle" listesinde çıkar', body:
+        `<div class="field"><span class="flabel">Dahil edilecek kitleler</span>${pickAud('include', 'exclude')}</div><div class="field"><span class="flabel">Hariç tutulacak kitleler (örn. zaten alışveriş yapanlar)</span>${pickAud('exclude', 'include')}</div>` +
+        form([{ name: 'name', label: 'Hedefleme adı', value: B.v.name, ph: 'Örn. Kadın 25–45, çorap ilgilileri' }, { name: 'age_min', label: 'En düşük yaş', type: 'number', value: B.v.age_min }, { name: 'age_max', label: 'En yüksek yaş', type: 'number', value: B.v.age_max },
+          { name: 'gender', label: 'Cinsiyet', type: 'radio', value: B.v.gender, opts: [['all', 'Hepsi'], ['female', 'Kadın'], ['male', 'Erkek']] }],
+        'Hedeflemeyi kaydet', async (v) => { await api('POST', '/meta/presets', { ...v, age_min: Number(v.age_min), age_max: Number(v.age_max), interests: B.interests, include: B.include, exclude: B.exclude }); S.audB = null; S.tabs['Kitle türü'] = 'Kitlelerim'; toast('Hedefleme kaydedildi.'); await render(); }) });
   },
 
   async design() {

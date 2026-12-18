@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 export function startMock({ secret = 'sir', port = 0 } = {}) {
   const hits = [], writes = [], created = [], deleted = [], ranges = [];
   // Testlerin değiştirebildiği durum: verilen izinler, yazma hatası, kampanyaların o anki hali.
-  const state = { perms: ['ads_read'], fail: false, failAt: null, seq: 0, campaigns: {
+  const state = { perms: ['ads_read'], fail: false, failAt: null, seq: 0, noTos: false, audiences: { 90001: { name: 'Eski müşteri listesi', subtype: 'CUSTOM', approximate_count_lower_bound: 2000, approximate_count_upper_bound: 2500, time_created: 1790000000 } }, campaigns: {
     c1: { name: 'Satış kampanyası', objective: 'OUTCOME_SALES', effective_status: 'ACTIVE', daily_budget: '25000', created_time: '2026-06-23T10:00:00+0300' },
     c2: { name: 'Form kampanyası', objective: 'OUTCOME_LEADS', effective_status: 'PAUSED' } },
     adsets: { s1: { name: 'Geniş kitle', campaign_id: 'c1', effective_status: 'ACTIVE' }, s2: { name: 'İstanbul 25-45', campaign_id: 'c2', effective_status: 'CAMPAIGN_PAUSED', daily_budget: '5000' } },
@@ -50,6 +50,15 @@ export function startMock({ secret = 'sir', port = 0 } = {}) {
     if (p === '/v27.0/p1') return j({ id: 'p1', access_token: 'uzun-anahtar' });
     if (p === '/v27.0/p1/published_posts') return j({ data: [{ id: 'p1_900', message: 'Yeni sezon geldi', full_picture: 'https://ornek.com/a.jpg', created_time: '2026-12-01T10:00:00+0000', permalink_url: 'https://facebook.com/p1/posts/900' }] });
     if (p === '/v27.0/ig1/media') return j({ data: [{ id: '777', caption: 'Reels', media_type: 'VIDEO', thumbnail_url: 'https://ornek.com/t.jpg', permalink: 'https://instagram.com/p/x', timestamp: '2026-12-02T10:00:00+0000' }] });
+    if (p === '/v27.0/act_111/customaudiences' && q.method === 'POST') {
+      const body = Object.fromEntries(form); delete body.access_token; delete body.appsecret_proof;
+      if (state.noTos) return j({ error: { message: 'Custom audience terms have not been accepted', code: 2650 } }, 400);
+      const id = '9000' + (++state.seq); state.audiences[id] = { name: body.name, subtype: body.subtype || (JSON.parse(body.rule).inclusions.rules[0].event_sources[0].type === 'pixel' ? 'WEBSITE' : 'ENGAGEMENT'), approximate_count_lower_bound: 1000, approximate_count_upper_bound: 1500, time_created: 1797000000 };
+      created.push({ kind: 'audiences', id, body }); return j({ id });
+    }
+    if (p === '/v27.0/act_111/customaudiences') return j({ data: Object.entries(state.audiences).map(([id, a]) => ({ id, ...a })) });
+    if (q.method === 'DELETE' && state.audiences[cid]) { delete state.audiences[cid]; deleted.push(cid); return j({ success: true }); }
+    if (p === '/v27.0/search') return j({ data: [{ id: '6003107902433', name: 'Çorap', audience_size_upper_bound: 5000000, topic: 'Giyim' }, { id: '6003348604581', name: 'Moda', audience_size_upper_bound: 90000000 }] });
     if (p === '/v27.0/act_111/adspixels') return j({ data: [{ id: 'px1', name: 'Site pikseli' }] });
     const made = /^\/v27\.0\/act_111\/(campaigns|adsets|adimages|adcreatives|ads)$/.exec(p);
     if (q.method === 'POST' && made) {
