@@ -100,6 +100,7 @@ function pubImage(file) {
 async function publishWizard(ms) {
   if (!S.pub) S.pub = { step: 0, max: 0, image: null, v: { objective: 'sales', budget_level: 'adset', daily_budget: 150, advantage: 'on', age_min: 18, age_max: 65, gender: 'all', cta: 'SHOP_NOW', name: S.draft.name || '', aud: S.pubAud || '' } };
   S.pubAud = '';
+  if (S.pubSet) { Object.assign(S.pub.v, { objective: 'sales', source: 'catalog', catset: S.pubSet }); S.pubSet = ''; }
   const P = S.pub, v = P.v, as = P.assets || (P.assets = await api('GET', '/meta/assets')), au = P.auds || (P.auds = await api('GET', '/meta/audiences').catch(() => ({ audiences: [], presets: [] })));
   const audOpts = [['', 'Seçim yok (geniş kitle)']].concat(au.presets.map((x) => ['p:' + x.id, 'Kayıtlı: ' + x.name]), au.audiences.map((x) => ['c:' + x.id, x.type + ': ' + x.name]));
   const goStep = (i) => () => { pubGrab(); if (i <= P.max) { P.step = i; render(); } };
@@ -443,11 +444,50 @@ const SCREENS = {
   },
 
   async cat() {
-    const d = await api('GET', '/catalog'), [ty, tyTabs] = tabs('Katalog', ['Ürünler', 'Ürün setleri']);
-    if (ty === 'Ürünler') return tyTabs + box({ title: 'Ürünler', desc: d.products.length + ' ürün', body: table([['Ürün'], ['Fiyat', 1], ['Stok'], ['', 1]], d.products.map((p) => [esc(p.title), tl(p.price), tag(p.in_stock ? 'Stokta' : 'Tükendi', p.in_stock ? 'ok' : 'bad'), `<div class="rowact">${btn('Sil', act(() => api('DELETE', '/catalog/products/' + p.id)), 'danger sm')}</div>`]), 'Katalogda ürün yok.') }) +
-      box({ title: 'Ürün ekle', desc: 'E-ticaret altyapısı bağlanınca ürünler kendiliğinden gelecek.', body: form([{ name: 'title', label: 'Ürün adı' }, { name: 'price', label: 'Fiyat (₺)', type: 'number' }], 'Ürünü ekle', act((v) => api('POST', '/catalog/products', { title: v.title, price: Number(v.price) }), 'Ürün eklendi.')) });
-    return tyTabs + box({ title: 'Ürün setleri', body: table([['Set'], ['', 1]], d.sets.map((s) => [esc(s.name), `<div class="rowact">${btn('Reklam oluştur', () => newCampaign({ name: s.name + ' seti' }), 'ghost sm')}${btn('Sil', act(() => api('DELETE', '/catalog/sets/' + s.id)), 'danger sm')}</div>`]), 'Henüz set yok.', 400) }) +
-      box({ title: 'Özel set oluştur', body: form([{ name: 'name', label: 'Set adı', ph: 'Örn. Kış indirimi' }], 'Seti ekle', act((v) => api('POST', '/catalog/sets', v), 'Set eklendi.')) });
+    const owner = S.me.role === 'owner';
+    let d = await api('GET', '/catalog');
+    if (!d.linked) return box({ title: 'Katalog', body: note('Katalog Meta\'daki ürün kataloğundan gelir. Önce Meta hesabını bağla.', 'warn', 'Entegrasyona git', () => go('#/panel/integ')) });
+    if (!d.canCatalog) return box({ title: 'Katalog', body: note('Katalog için Meta bağlantısında katalog izni gerekiyor. Entegrasyon ekranından yeniden bağlan.', 'warn', 'Entegrasyona git', () => go('#/panel/integ')) });
+    if (!d.catalog) {
+      d = await api('GET', '/catalog?options=1');
+      const list = d.catalogs || [];
+      return box({ title: 'Katalog bağla', desc: 'Reklam hesabının işletmesindeki ürün katalogları', body: d.catalogsError ? note('Kataloglar okunamadı: ' + d.catalogsError, 'bad') : !list.length ? note('Bu işletmede ürün kataloğu bulunamadı. Katalog, Meta Ticaret Yöneticisi\'nde oluşturulur ve sitenden beslenir.', 'warn')
+        : table([['Katalog'], ['Ürün', 1], ['', 1]], list.map((k) => [esc(k.name), n(k.count), owner ? `<div class="rowact">${btn('Bu kataloğu bağla', act(() => api('POST', '/catalog/select', { catalog_id: k.id }), (r) => r.products + ' ürün çekildi.'), 'sm')}</div>` : '']), '', 520) });
+    }
+    const [ty, tyTabs] = tabs('Katalog', ['Ürün setleri', 'Ürünler', 'Ürün tasarımı']);
+    const KIND = { best: ['Otomatik', 'ok', 'Son 7 günde reklamlardan satın alınan ürünler; her gün yenilenir'], fresh: ['Otomatik', 'ok', 'Kataloğa son 30 günde eklenen ürünler; her gün yenilenir'], custom: ['Özel', 'info', 'Elle seçilen ürünler'] };
+    const head = `<div class="note"><span><b>${esc(d.catalog.name)}</b> · ${n(d.products)} ürün · son güncelleme ${d.lastSync ? stamp(d.lastSync) : '–'}</span>${btn('Şimdi güncelle', act(() => api('POST', '/catalog/sync'), (r) => r.products + ' ürün güncellendi.' + (r.notes.length ? ' ' + r.notes.join(' ') : '')), 'sm')}</div>` + (d.note ? note(d.note, 'warn') : '');
+    const view = (v) => () => { S.catView = v; S.tabs['Katalog'] = 'Ürünler'; render(); }, advert = (ext) => () => { S.pub = null; S.pubSet = d.catalog.id + ':' + ext; go('#/panel/new'); };
+    if (ty === 'Ürün setleri') {
+      const allMeta = d.metaSets.find((x) => /^(all products?|tüm ürünler)$/i.test(x.name.trim())) || d.metaSets.slice().sort((x, y) => y.count - x.count)[0];
+      const B = S.setB || (S.setB = { name: '', q: '', picked: [], found: null, edit: null });
+      const rows = [[`<b>Tüm ürünler</b><small>Kataloğun tamamı</small>`, tag('Otomatik', 'ok'), n(d.products), '–', `<div class="rowact">${btn('Ürünleri gör', view({}), 'ghost sm')}${allMeta ? btn('Reklam oluştur', advert(allMeta.id), 'sm') : ''}</div>`]]
+        .concat(d.sets.map((x) => [`<b>${esc(x.kind === 'custom' ? x.name : x.kind === 'best' ? 'Çok satanlar' : 'Yeni ürünler')}</b><small>${esc(KIND[x.kind][2])}</small>`, tag(KIND[x.kind][0], KIND[x.kind][1]), n(x.count), stamp(x.updated),
+          `<div class="rowact">${btn('Ürünleri gör', view({ set: x.id, name: x.name }), 'ghost sm')}${x.ext_id ? btn('Reklam oluştur', advert(x.ext_id), 'sm') : ''}${x.kind === 'custom' && owner ? btn('Düzenle', async () => { const cur = (await api('GET', '/catalog/products?set=' + x.id)).products; S.setB = { name: x.name, q: '', picked: cur.map((q) => ({ id: q.retailer_id, name: q.name, image: q.image })), found: null, edit: x.id }; render(); }, 'ghost sm') + `<button type="button" class="icon danger" aria-label="${esc(x.name)} sil" ${on(() => modal('Set silinsin mi?', [], 'Kalıcı olarak sil', () => api('DELETE', '/catalog/sets/' + x.id), '"' + x.name + '" Meta\'dan da silinecek. Bu seti kullanan reklamlar ürün gösteremez.'))}>🗑</button>` : ''}</div>`]));
+      const grabName = () => { const el = app.querySelector('input[name=setname]'); if (el) B.name = el.value; };
+      const find = `<form class="search" ${on(async (v) => { grabName(); B.q = (v.q || '').trim(); B.found = (await api('GET', '/catalog/products?q=' + encodeURIComponent(B.q))).products; render(); })}><input type="search" name="q" aria-label="Ürün ara" placeholder="Ürün adı ya da kodu ara…" value="${esc(B.q)}"><button class="btn sm">Ara</button></form>`;
+      if (B.found === null) B.found = (await api('GET', '/catalog/products')).products;
+      const card = (q) => { const onn = B.picked.some((x) => x.id === q.retailer_id); return `<button type="button" class="post${onn ? ' sel' : ''}" aria-pressed="${onn}" ${on(() => { grabName(); B.picked = onn ? B.picked.filter((x) => x.id !== q.retailer_id) : B.picked.concat([{ id: q.retailer_id, name: q.name, image: q.image }]); render(); })}>${q.image ? `<img alt="" loading="lazy" referrerpolicy="no-referrer" src="${esc(q.image)}">` : '<span class="noimg">Görsel yok</span>'}<span class="cap">${onn ? '✓ ' : ''}${esc(q.name)}</span><span class="small muted">${tl(q.sale_price || q.price)}${q.sold7 ? ' · ' + q.sold7 + ' satış' : ''}</span></button>`; };
+      const builder = !owner ? '' : box({ title: B.edit ? 'Seti düzenle' : 'Özel set oluştur', desc: 'Katalogdan ürün seç; set Meta\'da oluşur ve katalog reklamında kullanılabilir', body:
+        `<div class="field"><label for="setname">Set adı</label><input id="setname" name="setname" type="text" value="${esc(B.name)}" placeholder="Örn. Kış indirimi"></div><div class="tools">${find}<span class="small muted">${B.picked.length} ürün seçili</span></div>` +
+        (B.picked.length ? `<div class="crumbs">${B.picked.map((x) => `<span class="pill">${esc(x.name)}<button type="button" class="icon" aria-label="${esc(x.name)} çıkar" ${on(() => { grabName(); B.picked = B.picked.filter((q) => q.id !== x.id); render(); })}>✕</button></span>`).join('')}</div>` : '') +
+        (B.found.length ? `<div class="posts">${B.found.map(card).join('')}</div>` : '<div class="empty">Bu aramada ürün yok.</div>') +
+        `<div class="rowact" style="justify-content:flex-start">${btn(B.edit ? 'Değişiklikleri kaydet' : 'Seti oluştur', async () => { grabName(); if (!B.name.trim()) return toast('Sete bir isim ver.', true); if (!B.picked.length) return toast('Sete en az bir ürün ekle.', true); const body = { name: B.name.trim(), retailer_ids: B.picked.map((x) => x.id) }; await (B.edit ? api('PUT', '/catalog/sets/' + B.edit, body) : api('POST', '/catalog/sets', body)); S.setB = null; toast('Set kaydedildi.'); await render(); }, 'primary')}${B.edit || B.picked.length ? btn('Vazgeç', () => { S.setB = null; render(); }, 'ghost sm') : ''}</div>` });
+      return tyTabs + head + box({ title: 'Ürün setleri', desc: 'Otomatik setler kendiliğinden güncellenir', body: table([['Set'], ['Tür'], ['Ürün', 1], ['Güncelleme'], ['', 1]], rows, '', 760) }) + builder +
+        (d.metaSets.length ? box({ title: 'Meta\'daki diğer setler', desc: 'Başka araçlarla oluşturulmuş setler; buradan yalnızca reklamda kullanılabilir', body: table([['Set'], ['Ürün', 1], ['', 1]], d.metaSets.map((x) => [esc(x.name), n(x.count), `<div class="rowact">${btn('Reklam oluştur', advert(x.id), 'ghost sm')}</div>`]), '', 520) }) : '');
+    }
+    if (ty === 'Ürünler') {
+      const V = S.catView || (S.catView = {}), F = [['', 'Tümü'], ['best', 'Çok satanlar'], ['new', 'Yeni ürünler']];
+      const qs = [V.q ? 'q=' + encodeURIComponent(V.q) : '', V.set ? 'set=' + V.set : '', V.only ? 'only=' + V.only : '', V.page ? 'page=' + V.page : ''].filter(Boolean).join('&');
+      const r = await api('GET', '/catalog/products' + (qs ? '?' + qs : '')), pages = Math.ceil(r.total / r.size);
+      const flt = seg('Ürün süzgeci', F.map((x) => x[1]), (F.find((x) => x[0] === (V.only || '')) || F[0])[1], (o) => { S.catView = { q: V.q, only: F.find((x) => x[1] === o)[0] }; render(); });
+      const find = `<form class="search" ${on((v) => { S.catView = { ...V, q: (v.q || '').trim(), page: 0 }; render(); })}><input type="search" name="q" aria-label="Ürün ara" placeholder="Ürün adı ya da kodu ara…" value="${esc(V.q || '')}"><button class="btn sm">Ara</button></form>`;
+      const crumb = V.set ? `<div class="crumbs"><span class="pill">Set: ${esc(V.name || '')}<button type="button" class="icon" aria-label="Set süzgecini kaldır" ${on(() => { S.catView = {}; render(); })}>✕</button></span></div>` : '';
+      const pcard = (q) => `<article class="post" style="cursor:default">${q.image ? `<img alt="" loading="lazy" referrerpolicy="no-referrer" src="${esc(q.image)}">` : '<span class="noimg">Görsel yok</span>'}<span class="cap">${esc(q.name)}</span><span class="small">${q.sale_price ? `<s class="muted">${tl(q.price)}</s> <b>${tl(q.sale_price)}</b>` : `<b>${tl(q.price)}</b>`}</span><span class="rowact" style="justify-content:flex-start;gap:4px;flex-wrap:wrap">${tag(q.in_stock ? 'Stokta' : 'Tükendi', q.in_stock ? 'ok' : 'bad')}${q.fresh ? tag('Yeni', 'info') : ''}${q.sold7 ? tag(q.sold7 + ' satış', 'warn') : ''}</span></article>`;
+      const pager = pages > 1 ? `<div class="rowact" style="justify-content:center">${btn('Önceki', () => { S.catView = { ...V, page: Math.max(0, (V.page || 0) - 1) }; render(); }, 'ghost sm')}<span class="small muted">Sayfa ${(V.page || 0) + 1} / ${pages}</span>${btn('Sonraki', () => { S.catView = { ...V, page: Math.min(pages - 1, (V.page || 0) + 1) }; render(); }, 'ghost sm')}</div>` : '';
+      return tyTabs + head + box({ title: 'Ürünler', desc: n(r.total) + ' ürün', body: `<div class="tools">${find}${V.set ? '' : flt}</div>` + crumb + (r.products.length ? `<div class="posts" style="max-height:none">${r.products.map(pcard).join('')}</div>` : '<div class="empty">Bu süzgeçte ürün yok.</div>') + pager });
+    }
+    return tyTabs + box({ title: 'Ürün tasarımı', desc: 'Katalog görsellerine çerçeve, fiyat etiketi ve logo', body: note('Hazır şablonlar ve şablon editörü bu paketin sonraki parçasında geliyor. Şablonu bir ürün setine uygulayıp tasarımlı katalog reklamı hazırlayabileceksin.', '') });
   },
 
   async seo() {

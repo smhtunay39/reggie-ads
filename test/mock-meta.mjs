@@ -6,7 +6,10 @@ import crypto from 'node:crypto';
 export function startMock({ secret = 'sir', port = 0 } = {}) {
   const hits = [], writes = [], created = [], deleted = [], ranges = [];
   // Testlerin değiştirebildiği durum: verilen izinler, yazma hatası, kampanyaların o anki hali.
-  const state = { perms: ['ads_read'], fail: false, failAt: null, seq: 0, noTos: false, audiences: { 90001: { name: 'Eski müşteri listesi', subtype: 'CUSTOM', approximate_count_lower_bound: 2000, approximate_count_upper_bound: 2500, time_created: 1790000000 } }, campaigns: {
+  const state = { psets: {}, sold: [{ product_id: 'Kırmızı çorap, sku2', actions: [{ action_type: 'omni_purchase', value: '9' }] }, { product_id: 'sku3', actions: [{ action_type: 'omni_purchase', value: '4' }] }, { product_id: 'Bilinmeyen, yok', actions: [{ action_type: 'omni_purchase', value: '50' }] }, { product_id: 'Beyaz çorap, sku1', actions: [{ action_type: 'link_click', value: '30' }] }],
+    products: [{ id: '501', retailer_id: 'sku1', name: 'Beyaz çorap', price: '89,90 TL', sale_price: '64,90 TL', currency: 'TRY', image_url: 'https://ornek.com/1.jpg', url: 'https://ornek.com/p/1', availability: 'in stock', brand: 'Baff' },
+      { id: '502', retailer_id: 'sku2', name: 'Kırmızı çorap', price: '₺1.234,50', currency: 'TRY', image_url: 'https://ornek.com/2.jpg', availability: 'in stock' }, { id: '503', retailer_id: 'sku3', name: 'Havlu çorap', price: '34.90', availability: 'out of stock' }],
+    perms: ['ads_read'], fail: false, failAt: null, seq: 0, noTos: false, audiences: { 90001: { name: 'Eski müşteri listesi', subtype: 'CUSTOM', approximate_count_lower_bound: 2000, approximate_count_upper_bound: 2500, time_created: 1790000000 } }, campaigns: {
     c1: { name: 'Satış kampanyası', objective: 'OUTCOME_SALES', effective_status: 'ACTIVE', daily_budget: '25000', created_time: '2026-06-23T10:00:00+0300' },
     c2: { name: 'Form kampanyası', objective: 'OUTCOME_LEADS', effective_status: 'PAUSED' } },
     adsets: { s1: { name: 'Geniş kitle', campaign_id: 'c1', effective_status: 'ACTIVE' }, s2: { name: 'İstanbul 25-45', campaign_id: 'c2', effective_status: 'CAMPAIGN_PAUSED', daily_budget: '5000' } },
@@ -45,7 +48,7 @@ export function startMock({ secret = 'sir', port = 0 } = {}) {
     if (p === '/v27.0/act_111/promote_pages') return j({ data: [{ id: 'p3', name: 'Portföy Sayfası' }, { id: 'p1', name: 'Kafe Sayfası' }] });
     if (p === '/v27.0/act_111/instagram_accounts') return j({ data: [{ id: 'ig1', username: 'kafe' }, { id: 'ig9', username: 'diger' }] });
     if (p === '/v27.0/act_111') return j({ id: 'act_111', business: { id: 'biz1', name: 'Kafe İşletmesi' } });
-    if (p === '/v27.0/biz1/owned_product_catalogs') return j({ data: [{ id: 'k1', name: 'Ana katalog', product_count: 541, product_sets: { data: [{ id: 'ps1', name: 'Tüm ürünler', product_count: 541 }, { id: 'ps2', name: 'Çok satanlar', product_count: 25 }] } }] });
+    if (p === '/v27.0/biz1/owned_product_catalogs') return j({ data: [{ id: 'k1', name: 'Ana katalog', product_count: 541, product_sets: { data: [{ id: 'ps1', name: 'Tüm ürünler', product_count: 541 }, { id: 'ps2', name: 'Çok satanlar', product_count: 25 }].concat(Object.entries(state.psets).map(([id, x]) => ({ id, name: x.name, product_count: 2 }))) } }] });
     if (p === '/v27.0/biz1/client_product_catalogs') return j({ data: [] });
     if (p === '/v27.0/p1') return j({ id: 'p1', access_token: 'uzun-anahtar' });
     if (p === '/v27.0/p1/published_posts') return j({ data: [{ id: 'p1_900', message: 'Yeni sezon geldi', full_picture: 'https://ornek.com/a.jpg', created_time: '2026-12-01T10:00:00+0000', permalink_url: 'https://facebook.com/p1/posts/900' }] });
@@ -59,6 +62,12 @@ export function startMock({ secret = 'sir', port = 0 } = {}) {
     if (p === '/v27.0/act_111/customaudiences') return j({ data: Object.entries(state.audiences).map(([id, a]) => ({ id, ...a })) });
     if (q.method === 'DELETE' && state.audiences[cid]) { delete state.audiences[cid]; deleted.push(cid); return j({ success: true }); }
     if (p === '/v27.0/search') return j({ data: [{ id: '6003107902433', name: 'Çorap', audience_size_upper_bound: 5000000, topic: 'Giyim' }, { id: '6003348604581', name: 'Moda', audience_size_upper_bound: 90000000 }] });
+    // Katalog: ürünler, ürün setleri
+    if (p === '/v27.0/k1/products') return j({ data: state.products });
+    if (p === '/v27.0/k1/product_sets' && q.method === 'POST') { const id = 'set' + (++state.seq); state.psets[id] = { name: form.get('name'), filter: form.get('filter') }; created.push({ kind: 'psets', id, body: Object.fromEntries(form) }); return j({ id }); }
+    if (p === '/v27.0/k1/product_sets') return j({ data: [{ id: 'ps1', name: 'Tüm ürünler', product_count: 541 }].concat(Object.entries(state.psets).map(([id, x]) => ({ id, name: x.name, product_count: JSON.parse(x.filter).retailer_id.is_any.length }))) });
+    if (q.method === 'POST' && state.psets[cid]) { state.psets[cid] = { name: form.get('name') || state.psets[cid].name, filter: form.get('filter') || state.psets[cid].filter }; writes.push({ id: cid, pset: true }); return j({ success: true }); }
+    if (q.method === 'DELETE' && state.psets[cid]) { delete state.psets[cid]; deleted.push(cid); return j({ success: true }); }
     if (p === '/v27.0/act_111/adspixels') return j({ data: [{ id: 'px1', name: 'Site pikseli' }] });
     const made = /^\/v27\.0\/act_111\/(campaigns|adsets|adimages|adcreatives|ads)$/.exec(p);
     if (q.method === 'POST' && made) {
@@ -93,6 +102,7 @@ export function startMock({ secret = 'sir', port = 0 } = {}) {
           'publisher_platform,platform_position': [row({ publisher_platform: 'instagram', platform_position: 'instagram_reels' }, 130, 4200, 95, buy(6, 780)), row({ publisher_platform: 'facebook', platform_position: 'feed' }, 90.5, 2800, 65, buy(4, 560))],
           'device_platform': [row({ device_platform: 'mobile_app' }, 200, 6400, 150, buy(9, 1200)), row({ device_platform: 'desktop' }, 20.5, 600, 10, buy(1, 140))],
         };
+        if (g('breakdowns') === 'product_id') return j({ data: state.sold });
         return B[g('breakdowns')] ? j({ data: B[g('breakdowns')] }) : j({ error: { message: 'Invalid breakdown', code: 100 } }, 400);
       }
       if (g('level') === 'adset') return j({ data: [row({ adset_id: 's1', date_start: tr.until }, 120.5, 4000, 90, buy(6, 840)), row({ adset_id: 's1', date_start: tr.since }, 100, 3000, 70, buy(4, 500)), row({ adset_id: 's2', date_start: tr.until }, 50, 1000, 20, { actions: [{ action_type: 'lead', value: '5' }] })] });

@@ -6,6 +6,7 @@ const billing = require('./billing');
 const rules = require('./rules');
 const meta = require('./meta');
 const strategy = require('./strategy');
+const catalog = require('./catalog');
 
 const app = express();
 app.set('trust proxy', 1);
@@ -32,6 +33,7 @@ app.use('/api/auth', auth.router);
 app.use('/api/admin', require('./admin'));
 app.use('/api/meta', meta.router);
 app.use('/api/strategy', strategy.router);
+app.use('/api/catalog', catalog.router);
 app.use('/api', require('./panel'));
 app.use('/api', (req, res) => res.status(404).json({ error: 'Bulunamadı.' }));
 
@@ -50,7 +52,8 @@ function jobs() {
   setInterval(() => rules.runAll((id) => billing.state(id).locked, meta).catch((e) => console.error('[is] kurallar', e)), 3600000).unref();
   setInterval(() => safe('abonelik', () => billing.tick()), 6 * 3600000).unref();
   // Strateji kararları taze rakamlarla verilsin diye Meta eşitlemesinin hemen ardından çalışır.
-  setInterval(() => meta.syncAll().catch((e) => console.error('[is] meta', e)).then(() => strategy.tickAll((id) => billing.state(id).locked)).catch((e) => console.error('[is] strateji', e)), 3600000).unref();
+  setInterval(() => meta.syncAll().catch((e) => console.error('[is] meta', e)).then(() => strategy.tickAll((id) => billing.state(id).locked)).catch((e) => console.error('[is] strateji', e))
+    .then(() => catalog.syncAll((id) => billing.state(id).locked)).catch((e) => console.error('[is] katalog', e)), 3600000).unref();
 }
 
 if (require.main === module) {

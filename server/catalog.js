@@ -1,0 +1,201 @@
+// Katalog: Meta ürün kataloğunu panele bağlar; ürünleri ve ürün setlerini yönetir.
+//   Otomatik setler : "Çok satanlar" (son 7 günde reklamlardan satın alınan ürünler) ve "Yeni ürünler"
+//                     (kataloğa son 30 günde eklenenler). Her eşitlemede Meta'daki set güncellenir.
+//   Özel setler     : kullanıcının katalogdan seçtiği ürünler; Meta'da gerçek bir ürün seti olarak oluşturulur.
+const express = require('express');
+const { db, tx, now, audit } = require('./db');
+const { requireBusiness, requireOwner, requireWritable, fail, str } = require('./auth');
+const meta = require('./meta');
+const M = meta.internals;
+
+const SYNC_EVERY_HOURS = 24, NEW_DAYS = 30, BEST_MAX = 25, NEW_MAX = 50, SET_MAX = 500;
+const AUTO = { best: 'Reggie · Çok satanlar (7 gün)', fresh: 'Reggie · Yeni ürünler' };
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS cat_products (
+  id INTEGER PRIMARY KEY, business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  ext_id TEXT NOT NULL, retailer_id TEXT NOT NULL, name TEXT NOT NULL, price REAL NOT NULL DEFAULT 0, sale_price REAL,
+  currency TEXT, image TEXT, url TEXT, availability TEXT, brand TEXT, first_seen TEXT, seen_at TEXT NOT NULL, sold7 INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (business_id, ext_id));
+CREATE TABLE IF NOT EXISTS cat_sets (
+  id INTEGER PRIMARY KEY, business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL, name TEXT NOT NULL, ext_id TEXT, retailer_ids TEXT NOT NULL DEFAULT '[]', updated_at TEXT NOT NULL);
+`);
+
+const wrap = (fn) => (req, res, next) => fn(req, res, next).catch(next);
+const hoursSince = (iso) => (iso ? (Date.now() - Date.parse(iso)) / 3600000 : Infinity);
+// "89,90 TL", "₺1.234,50", "1,234.50 TRY" gibi biçimlerden sayıyı çıkarır.
+function money(v) {
+  let t = String(v == null ? '' : v).replace(/[^\d.,]/g, '').replace(/^[.,]+|[.,]+$/g, '');
+  if (!t) return null;
+  const c = t.lastIndexOf(','), d = t.lastIndexOf('.'), last = Math.max(c, d);
+  if (last !== -1) {
+    const tail = t.length - last - 1, both = c !== -1 && d !== -1;
+    // Son ayraçtan sonra tam üç hane varsa ve tek tür ayraç kullanılmışsa binlik ayracıdır ("1.234", "12,500").
+    const decimal = both || tail !== 3;
+    t = decimal ? t.slice(0, last).replace(/[.,]/g, '') + '.' + t.slice(last + 1) : t.replace(/[.,]/g, '');
+  }
+  const n = Number(t);
+  return Number.isFinite(n) ? n : null;
+}
+const need = (bid) => {
+  const c = M.conn(bid);
+  if (!c || !c.account_id) fail(409, 'Önce Meta hesabını bağla.');
+  if (!M.hasScope(bid, 'catalog_management')) fail(409, 'Katalog için Meta bağlantısında katalog izni gerekiyor. Entegrasyon ekranından yeniden bağlan.');
+  return c;
+};
+const setRow = (s) => ({ id: s.id, kind: s.kind, name: s.name, ext_id: s.ext_id, count: JSON.parse(s.retailer_ids).length, updated: s.updated_at });
+
+// Bir setin Meta'daki karşılığını oluşturur ya da günceller. Boş set Meta'da tutulmaz.
+async function pushSet(bid, c, s, ids) {
+  const filter = JSON.stringify({ retailer_id: { is_any: ids } });
+  let ext = s.ext_id;
+  if (!ids.length) { if (ext) { await M.del(bid, '/' + ext).catch(() => {}); ext = null; } }
+  else if (ext) { try { await M.post(bid, '/' + ext, { name: s.name, filter }); } catch (e) { ext = String((await M.post(bid, '/' + c.catalog_id + '/product_sets', { name: s.name, filter })).id); } }
+  else ext = String((await M.post(bid, '/' + c.catalog_id + '/product_sets', { name: s.name, filter })).id);
+  db.prepare('UPDATE cat_sets SET ext_id = ?, retailer_ids = ?, updated_at = ? WHERE id = ?').run(ext, JSON.stringify(ids), now(), s.id);
+}
+const autoSet = (bid, kind) => db.prepare('SELECT * FROM cat_sets WHERE business_id = ? AND kind = ?').get(bid, kind)
+  || db.prepare('SELECT * FROM cat_sets WHERE id = ?').get(Number(db.prepare('INSERT INTO cat_sets (business_id, kind, name, updated_at) VALUES (?,?,?,?)').run(bid, kind, AUTO[kind], now()).lastInsertRowid));
+
+// Ürünleri Meta'dan çeker, satış sayılarını günceller, otomatik setleri yeniler.
+async function sync(bid) {
+  const c = need(bid);
+  if (!c.catalog_id) fail(409, 'Önce bir katalog seç.');
+  const notes = [], at = now();
+  const rows = await M.all(bid, '/' + c.catalog_id + '/products', { fields: 'id,retailer_id,name,price,sale_price,currency,image_url,url,availability,brand', limit: '250' });
+  const first = !db.prepare('SELECT 1 FROM cat_products WHERE business_id = ? LIMIT 1').get(bid);
+  tx(() => {
+    const known = new Set(db.prepare('SELECT ext_id FROM cat_products WHERE business_id = ?').all(bid).map((x) => x.ext_id));
+    const up = db.prepare('UPDATE cat_products SET retailer_id = ?, name = ?, price = ?, sale_price = ?, currency = ?, image = ?, url = ?, availability = ?, brand = ?, seen_at = ? WHERE business_id = ? AND ext_id = ?');
+    const ins = db.prepare('INSERT INTO cat_products (retailer_id, name, price, sale_price, currency, image, url, availability, brand, seen_at, business_id, ext_id, first_seen) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)');
+    for (const p of rows) {
+      const price = money(p.price) || 0, sale = money(p.sale_price), ext = String(p.id);
+      const v = [String(p.retailer_id || p.id), String(p.name || '').slice(0, 200), price, sale && sale > 0 && sale < price ? sale : null, p.currency || null, p.image_url || null, p.url || null, p.availability || null, p.brand || null, at, bid, ext];
+      // İlk eşitlemede mevcut ürünler "yeni" sayılmaz; sonradan kataloğa eklenenler eklenme anıyla işaretlenir.
+      if (known.has(ext)) up.run(...v); else ins.run(...v, first ? null : at);
+    }
+    db.prepare('DELETE FROM cat_products WHERE business_id = ? AND seen_at != ?').run(bid, at);
+  });
+  // Çok satanlar: son 7 günde reklamlara bağlanan satın almalar, ürün kırılımıyla.
+  try {
+    const sold = await M.all(bid, M.account(bid) + '/insights', { level: 'account', breakdowns: 'product_id', fields: 'actions', date_preset: 'last_7d', limit: '500' });
+    const all = db.prepare('SELECT id, retailer_id, name FROM cat_products WHERE business_id = ?').all(bid), byRid = new Map(all.map((p) => [p.retailer_id, p])), byName = new Map(all.map((p) => [p.name, p]));
+    const count = new Map();
+    for (const r of sold) {
+      const key = String(r.product_id || ''), n = M.purchases(r);
+      if (!key || n < 1) continue;
+      // Meta bu alanı "Ürün adı, ürün kimliği" biçiminde döndürür; yalnızca kimlik ya da yalnızca ad gelirse de eşleştirilir.
+      const cut = key.lastIndexOf(', '), p = byRid.get(key) || (cut > 0 && byRid.get(key.slice(cut + 2))) || byName.get(key) || (cut > 0 && byName.get(key.slice(0, cut)));
+      if (p) count.set(p.id, (count.get(p.id) || 0) + n);
+    }
+    tx(() => { db.prepare('UPDATE cat_products SET sold7 = 0 WHERE business_id = ?').run(bid); for (const [id, n] of count) db.prepare('UPDATE cat_products SET sold7 = ? WHERE id = ?').run(n, id); });
+  } catch (e) { notes.push('Satış verisi çekilemedi: ' + e.message); }
+  // Otomatik setler.
+  const best = db.prepare('SELECT retailer_id FROM cat_products WHERE business_id = ? AND sold7 > 0 ORDER BY sold7 DESC, id LIMIT ?').all(bid, BEST_MAX).map((x) => x.retailer_id);
+  const fresh = db.prepare('SELECT retailer_id FROM cat_products WHERE business_id = ? AND first_seen > ? ORDER BY first_seen DESC, id DESC LIMIT ?').all(bid, new Date(Date.now() - NEW_DAYS * 86400000).toISOString(), NEW_MAX).map((x) => x.retailer_id);
+  for (const [kind, ids] of [['best', best], ['fresh', fresh]]) {
+    const s = autoSet(bid, kind), same = JSON.stringify(ids) === s.retailer_ids && (!!s.ext_id === ids.length > 0);
+    if (same) continue;
+    try { await pushSet(bid, c, s, ids); } catch (e) { notes.push(AUTO[kind] + ' güncellenemedi: ' + e.message); }
+  }
+  // Meta'daki diğer setler (salt okunur gösterim için).
+  let others = [];
+  try { others = (await M.all(bid, '/' + c.catalog_id + '/product_sets', { fields: 'id,name,product_count', limit: '100' })).map((x) => ({ id: String(x.id), name: x.name || String(x.id), count: Number(x.product_count) || 0 })); }
+  catch (e) { notes.push('Meta setleri okunamadı: ' + e.message); }
+  db.prepare('UPDATE meta_connections SET catalog_sync = ?, catalog_sets = ?, catalog_note = ? WHERE business_id = ?').run(now(), JSON.stringify(others), notes.join(' ') || null, bid);
+  return { products: rows.length, notes };
+}
+
+function overview(bid) {
+  const c = M.conn(bid), linked = !!(c && c.account_id);
+  if (!linked) return { linked: false };
+  const ours = db.prepare('SELECT * FROM cat_sets WHERE business_id = ? ORDER BY id').all(bid), mine = new Set(ours.map((s) => s.ext_id).filter(Boolean));
+  return { linked, canCatalog: M.hasScope(bid, 'catalog_management'), catalog: c.catalog_id ? { id: c.catalog_id, name: c.catalog_name || c.catalog_id } : null, lastSync: c.catalog_sync, note: c.catalog_note,
+    products: db.prepare('SELECT COUNT(*) n FROM cat_products WHERE business_id = ?').get(bid).n,
+    sets: ours.map(setRow), metaSets: JSON.parse(c.catalog_sets || '[]').filter((s) => !mine.has(s.id)) };
+}
+
+const r = express.Router();
+r.use(requireBusiness);
+
+r.get('/', wrap(async (req, res) => {
+  const out = overview(req.business.id);
+  if (out.linked && out.canCatalog && !out.catalog && req.query.options === '1') { try { out.catalogs = (await M.assets(req.business.id)).catalogs.map((k) => ({ id: k.id, name: k.name, count: k.count })); } catch (e) { out.catalogsError = e.message; } }
+  res.json(out);
+}));
+
+r.post('/select', requireOwner, requireWritable, wrap(async (req, res) => {
+  const bid = req.business.id; need(bid);
+  const k = (await M.assets(bid)).catalogs.find((x) => x.id === String(req.body.catalog_id)) || fail(400, 'Katalog bulunamadı.');
+  tx(() => {
+    // Katalog değişirse eski kataloğa ait ürünler ve set kayıtları panelden kalkar (Meta'daki setlere dokunulmaz).
+    db.prepare('DELETE FROM cat_products WHERE business_id = ?').run(bid); db.prepare('DELETE FROM cat_sets WHERE business_id = ?').run(bid);
+    db.prepare('UPDATE meta_connections SET catalog_id = ?, catalog_name = ?, catalog_sync = NULL, catalog_sets = NULL, catalog_note = NULL WHERE business_id = ?').run(k.id, k.name, bid);
+  });
+  audit(req.user.id, bid, 'katalog_sec', k.name);
+  const out = await sync(bid);
+  res.json({ ok: true, ...out });
+}));
+
+r.post('/sync', requireWritable, wrap(async (req, res) => res.json({ ok: true, ...(await sync(req.business.id)) })));
+
+r.get('/products', (req, res) => {
+  const bid = req.business.id, q = str(req.query.q, 60), page = Math.max(0, Math.round(Number(req.query.page) || 0)), size = 60;
+  const set = req.query.set ? db.prepare('SELECT retailer_ids FROM cat_sets WHERE id = ? AND business_id = ?').get(Number(req.query.set), bid) : null;
+  const only = set ? JSON.parse(set.retailer_ids) : null, flag = req.query.only;
+  const where = ['business_id = ?'].concat(q ? ['(name LIKE ? OR retailer_id LIKE ?)'] : [], only ? ['retailer_id IN (' + only.map(() => '?').join(',') + ')'] : [], flag === 'new' ? ['first_seen > ?'] : [], flag === 'best' ? ['sold7 > 0'] : []);
+  const args = [bid].concat(q ? ['%' + q + '%', '%' + q + '%'] : [], only || [], flag === 'new' ? [new Date(Date.now() - NEW_DAYS * 86400000).toISOString()] : []);
+  if (only && !only.length) return res.json({ products: [], total: 0, page, size });
+  const total = db.prepare('SELECT COUNT(*) n FROM cat_products WHERE ' + where.join(' AND ')).get(...args).n;
+  const rows = db.prepare('SELECT id, retailer_id, name, price, sale_price, image, url, availability, sold7, first_seen FROM cat_products WHERE ' + where.join(' AND ') + ' ORDER BY sold7 DESC, name LIMIT ? OFFSET ?').all(...args, size, page * size);
+  const cut = new Date(Date.now() - NEW_DAYS * 86400000).toISOString();
+  res.json({ total, page, size, products: rows.map((p) => ({ ...p, in_stock: !p.availability || /in stock|available/i.test(p.availability), fresh: !!p.first_seen && p.first_seen > cut, first_seen: undefined })) });
+});
+
+// Özel set: seçilen ürünlerden Meta'da gerçek bir ürün seti.
+const pickIds = (bid, list) => {
+  const want = [...new Set((Array.isArray(list) ? list : []).map(String))].slice(0, SET_MAX);
+  if (!want.length) fail(400, 'Sete en az bir ürün ekle.');
+  const have = new Set(db.prepare('SELECT retailer_id FROM cat_products WHERE business_id = ?').all(bid).map((x) => x.retailer_id));
+  const ids = want.filter((x) => have.has(x));
+  if (!ids.length) fail(400, 'Seçilen ürünler katalogda bulunamadı.');
+  return ids;
+};
+r.post('/sets', requireOwner, requireWritable, wrap(async (req, res) => {
+  const bid = req.business.id, c = need(bid);
+  if (!c.catalog_id) fail(409, 'Önce bir katalog seç.');
+  const name = str(req.body.name, 80) || fail(400, 'Sete bir isim ver.'), ids = pickIds(bid, req.body.retailer_ids);
+  if (db.prepare("SELECT COUNT(*) n FROM cat_sets WHERE business_id = ? AND kind = 'custom'").get(bid).n >= 50) fail(409, 'En fazla 50 özel set oluşturulabilir.');
+  const id = Number(db.prepare("INSERT INTO cat_sets (business_id, kind, name, updated_at) VALUES (?, 'custom', ?, ?)").run(bid, name, now()).lastInsertRowid), s = db.prepare('SELECT * FROM cat_sets WHERE id = ?').get(id);
+  try { await pushSet(bid, c, s, ids); } catch (e) { db.prepare('DELETE FROM cat_sets WHERE id = ?').run(id); throw e; }
+  audit(req.user.id, bid, 'katalog_set', name);
+  res.json({ ok: true, set: setRow(db.prepare('SELECT * FROM cat_sets WHERE id = ?').get(id)) });
+}));
+r.put('/sets/:id', requireOwner, requireWritable, wrap(async (req, res) => {
+  const bid = req.business.id, c = need(bid), s = db.prepare("SELECT * FROM cat_sets WHERE id = ? AND business_id = ? AND kind = 'custom'").get(Number(req.params.id), bid) || fail(404, 'Set bulunamadı.');
+  if (req.body.name !== undefined) s.name = str(req.body.name, 80) || fail(400, 'Set adı boş olamaz.');
+  const ids = req.body.retailer_ids === undefined ? JSON.parse(s.retailer_ids) : pickIds(bid, req.body.retailer_ids);
+  await pushSet(bid, c, s, ids);
+  db.prepare('UPDATE cat_sets SET name = ? WHERE id = ?').run(s.name, s.id);
+  res.json({ ok: true });
+}));
+r.delete('/sets/:id', requireOwner, requireWritable, wrap(async (req, res) => {
+  const bid = req.business.id, s = db.prepare("SELECT * FROM cat_sets WHERE id = ? AND business_id = ? AND kind = 'custom'").get(Number(req.params.id), bid) || fail(404, 'Set bulunamadı.');
+  need(bid);
+  if (s.ext_id) await M.del(bid, '/' + s.ext_id);
+  db.prepare('DELETE FROM cat_sets WHERE id = ?').run(s.id);
+  res.json({ ok: true });
+}));
+
+// Günlük iş: kataloğu bağlı işletmelerde ürünleri ve otomatik setleri yeniler.
+async function syncAll(isLocked) {
+  let n = 0;
+  for (const c of db.prepare('SELECT business_id, catalog_sync FROM meta_connections WHERE catalog_id IS NOT NULL').all()) {
+    if (hoursSince(c.catalog_sync) < SYNC_EVERY_HOURS || isLocked(c.business_id)) continue;
+    try { await sync(c.business_id); n++; } catch (e) { console.error('[katalog] işletme ' + c.business_id + ': ' + e.message); }
+  }
+  return n;
+}
+
+module.exports = { router: r, sync, syncAll, money };

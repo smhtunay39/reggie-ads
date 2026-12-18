@@ -680,5 +680,10 @@ const internals = {
   conn, canPublish, assets: (bid) => assets(conn(bid)), listAudiences: (bid) => listAudiences(conn(bid)),
   post: (bid, path, params) => graphPost(path, params, open(conn(bid).token_enc)),
   account: (bid) => '/act_' + conn(bid).account_id,
+  get: (bid, path, params) => graph(path, params, open(conn(bid).token_enc)),
+  all: (bid, path, params) => graphAll(path, params, open(conn(bid).token_enc)),
+  del: (bid, path) => graphDelete(path, open(conn(bid).token_enc)),
+  purchases: (row) => Math.round(pick(row.actions, PURCHASE)),
+  hasScope: (bid, scope) => { const c = conn(bid); return !!c && String(c.scopes || '').split(',').includes(scope); },
 };
 module.exports = { router: r, sync, syncAll, configured, apply, applyNode, remove, publish, internals, ruleOptions, canWrite: (bid) => canWrite(conn(bid)) };

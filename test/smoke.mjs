@@ -43,7 +43,6 @@ try {
   ok('kural limiti (deneme=6)', (await a('PUT', '/rules/d2', { enabled: true })).status === 200 && (await a('PUT', '/rules/k1', { enabled: true })).status === 402);
   ok('rapor', (await a('GET', '/reports?platform=Meta')).body.campaigns.every((c) => c.platform === 'Meta'));
   ok('asistan', /En iyi kampanyan/.test((await a('POST', '/assistant', { key: 'best' })).body.answer));
-  ok('katalog', (await a('POST', '/catalog/products', { title: 'Ürün', price: 10 })).status === 200 && (await a('GET', '/catalog')).body.products.length === 6);
   const seo = await a('POST', '/seo', { url: 'http://127.0.0.1:' + site.address().port });
   const rep = (await a('GET', '/seo')).body.reports[0];
   ok('seo taraması', seo.status === 200 && rep.score > 0 && rep.checks.find((c) => c.name === 'robots.txt').level === 'ok' && rep.checks.find((c) => c.name === 'Meta açıklaması').level === 'bad');
@@ -183,6 +182,29 @@ try {
   const rl = (await a('GET', '/rules?range=today')).body;
   ok('işlem özeti tarih aralığına göre', rl.counts.up >= 1 && rl.log.some((l) => l.node_id && /Geniş kitle/.test(l.campaign_name)) && (await a('GET', '/rules?range=yesterday')).body.log.length === 0);
   delete mock.state.adsets.s1.daily_budget; await a('PUT', '/meta/rules', { mode: 'live', adsets: false }); db.prepare("DELETE FROM actions WHERE business_id = ?").run(scRow.business_id); await a('POST', '/meta/sync');
+  // --- Katalog: ürünler ve ürün setleri ---
+  const cat = async (q = '') => (await a('GET', '/catalog' + q)).body;
+  ok('katalog izni yoksa katalog kapalı', (await cat()).canCatalog === false && (await a('POST', '/catalog/select', { catalog_id: 'k1' })).status === 409);
+  mock.state.perms = ['ads_read', 'ads_management', 'pages_show_list', 'pages_read_engagement', 'catalog_management']; await reconnect();
+  ok('katalog seçimi', (await cat()).catalog === null && (await cat('?options=1')).catalogs[0].id === 'k1' && (await a('POST', '/catalog/select', { catalog_id: 'yok' })).status === 400);
+  mock.created.length = 0;
+  const sel = await a('POST', '/catalog/select', { catalog_id: 'k1' }), prods = async (q = '') => (await a('GET', '/catalog/products' + q)).body.products;
+  ok('ürünler çekilir, fiyatlar çözülür', sel.status === 200 && sel.body.products === 3 && (await prods()).find((q) => q.retailer_id === 'sku1').price === 89.9 && (await prods()).find((q) => q.retailer_id === 'sku1').sale_price === 64.9 && (await prods()).find((q) => q.retailer_id === 'sku2').price === 1234.5 && (await prods()).find((q) => q.retailer_id === 'sku3').in_stock === false);
+  ok('satış sayıları ürünlere eşlenir', (await prods())[0].retailer_id === 'sku2' && (await prods())[0].sold7 === 9 && (await prods()).find((q) => q.retailer_id === 'sku3').sold7 === 4 && (await prods()).find((q) => q.retailer_id === 'sku1').sold7 === 0);
+  const bestSet = () => (Object.values(mock.state.psets).find((q) => q.name === 'Reggie · Çok satanlar (7 gün)') || {}).filter;
+  ok('çok satanlar seti Meta\'da oluşur', JSON.parse(bestSet()).retailer_id.is_any.join() === 'sku2,sku3' && (await cat()).sets.find((q) => q.kind === 'best').count === 2 && (await cat()).sets.find((q) => q.kind === 'fresh').count === 0 && !Object.values(mock.state.psets).some((q) => q.name === 'Reggie · Yeni ürünler'));
+  ok('ilk eşitlemede ürünler yeni sayılmaz', (await prods('?only=new')).length === 0 && (await prods('?only=best')).length === 2 && (await prods('?q=havlu')).length === 1);
+  mock.state.products.push({ id: '504', retailer_id: 'sku4', name: 'Yeni gelen çorap', price: '49,90 TL', availability: 'in stock' }); mock.state.products.shift();
+  mock.state.sold = [{ product_id: 'sku3', actions: [{ action_type: 'omni_purchase', value: '7' }] }]; await a('POST', '/catalog/sync');
+  ok('yeni ürün ve silinen ürün', (await prods('?only=new')).length === 1 && (await prods('?only=new'))[0].retailer_id === 'sku4' && !(await prods()).some((q) => q.retailer_id === 'sku1') && Object.values(mock.state.psets).find((q) => q.name === 'Reggie · Yeni ürünler').filter.includes('sku4'));
+  ok('çok satanlar seti güncellenir', JSON.parse(bestSet()).retailer_id.is_any.join() === 'sku3' && mock.writes.some((q) => q.pset));
+  const cs = await a('POST', '/catalog/sets', { name: 'Kış seti', retailer_ids: ['sku2', 'sku4', 'uydurma'] }), csMeta = () => mock.state.psets[cs.body.set.ext_id];
+  ok('özel set Meta\'da oluşur', cs.status === 200 && cs.body.set.count === 2 && JSON.parse(csMeta().filter).retailer_id.is_any.join() === 'sku2,sku4' && (await prods('?set=' + cs.body.set.id)).length === 2);
+  ok('özel set doğrulaması', (await a('POST', '/catalog/sets', { name: 'Boş', retailer_ids: [] })).status === 400 && (await a('POST', '/catalog/sets', { name: '', retailer_ids: ['sku2'] })).status === 400 && (await a('POST', '/catalog/sets', { name: 'x', retailer_ids: ['uydurma'] })).status === 400);
+  ok('özel set düzenlenir', (await a('PUT', '/catalog/sets/' + cs.body.set.id, { name: 'Kış seti 2', retailer_ids: ['sku3'] })).status === 200 && csMeta().name === 'Kış seti 2' && JSON.parse(csMeta().filter).retailer_id.is_any.join() === 'sku3');
+  ok('Meta\'daki diğer setler listelenir', (await cat()).metaSets.some((q) => q.id === 'ps1') && !(await cat()).metaSets.some((q) => q.id === cs.body.set.ext_id));
+  ok('başka işletme kataloğu göremez', (await b('GET', '/catalog/products')).body.products.length === 0 && (await b('PUT', '/catalog/sets/' + cs.body.set.id, { name: 'x' })).status === 409);
+  ok('otomatik set silinemez, özel set silinir', (await a('DELETE', '/catalog/sets/' + (await cat()).sets.find((q) => q.kind === 'best').id)).status === 404 && (await a('DELETE', '/catalog/sets/' + cs.body.set.id)).status === 200 && !csMeta());
   // --- AI strateji ---
   const st = async () => (await a('GET', '/strategy')).body;
   ok('strateji seçenekleri', (await st()).strategy === null && (await a('GET', '/strategy?options=1')).body.options.catalogs[0].id === 'k1' && (await st()).tests.length === 4);

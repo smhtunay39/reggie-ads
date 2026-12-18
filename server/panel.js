@@ -164,21 +164,6 @@ r.post('/design', write, (req, res) => {
 });
 
 // ---- Katalog ----
-r.get('/catalog', (req, res) => res.json({ products: db.prepare('SELECT * FROM products WHERE business_id = ? ORDER BY id DESC').all(bid(req)), sets: db.prepare('SELECT * FROM product_sets WHERE business_id = ? ORDER BY id').all(bid(req)) }));
-r.post('/catalog/products', write, (req, res) => {
-  const title = str(req.body.title, 120), price = Number(req.body.price);
-  if (!title) fail(400, 'Ürün adı gerekli.');
-  if (!(price >= 0)) fail(400, 'Geçerli bir fiyat gir.');
-  db.prepare('INSERT INTO products (business_id, title, price) VALUES (?,?,?)').run(bid(req), title, price);
-  res.json({ ok: true });
-});
-r.delete('/catalog/products/:id', write, (req, res) => { db.prepare('DELETE FROM products WHERE id = ? AND business_id = ?').run(Number(req.params.id), bid(req)); res.json({ ok: true }); });
-r.post('/catalog/sets', write, (req, res) => {
-  const name = str(req.body.name, 80); if (!name) fail(400, 'Set adı gerekli.');
-  db.prepare('INSERT INTO product_sets (business_id, name) VALUES (?,?)').run(bid(req), name);
-  res.json({ ok: true });
-});
-r.delete('/catalog/sets/:id', write, (req, res) => { db.prepare('DELETE FROM product_sets WHERE id = ? AND business_id = ?').run(Number(req.params.id), bid(req)); res.json({ ok: true }); });
 
 // ---- SEO ----
 const seoRow = (q) => ({ id: q.id, url: q.url, score: q.score, created_at: q.created_at, ...JSON.parse(q.result) });
