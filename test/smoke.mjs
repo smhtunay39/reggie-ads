@@ -146,7 +146,7 @@ try {
   ok('sayfa izni olmadan yayın yok', (await a('GET', '/meta/status')).body.canPublish === false && (await a('POST', '/meta/publish', pub)).status === 409 && mock.created.length === 0);
   mock.state.perms = ['ads_read', 'ads_management', 'pages_show_list', 'pages_read_engagement']; await reconnect();
   const as = (await a('GET', '/meta/assets')).body;
-  ok('sayfa ve piksel listesi', as.pages.length === 3 && as.pages.find((x) => x.id === 'p3').name === 'Portföy Sayfası' && as.pages.find((x) => x.id === 'p2').instagram === null && as.pages[0].instagram.username === 'kafe' && as.pixels[0].id === 'px1');
+  ok('sayfa ve piksel listesi', as.pages.length === 3 && as.pages[0].id === 'p3' && as.pages.find((x) => x.id === 'p3').name === 'Portföy Sayfası' && as.pages.find((x) => x.id === 'p2').instagram === null && as.pages.find((x) => x.id === 'p1').instagram.username === 'kafe' && as.pixels[0].id === 'px1');
   ok('yayın doğrulaması', (await a('POST', '/meta/publish', { ...pub, page_id: 'baskasi' })).status === 400 && (await a('POST', '/meta/publish', { ...pub, pixel_id: '' })).status === 400 && (await a('POST', '/meta/publish', { ...pub, link: 'javascript:alert(1)' })).status === 400
     && (await a('POST', '/meta/publish', { ...pub, image: 'data:text/html;base64,AAAA' })).status === 400 && (await a('POST', '/meta/publish', { ...pub, advantage: true, age_min: 30 })).status === 400 && mock.created.length === 0);
   const done = await a('POST', '/meta/publish', pub), kinds = mock.created.map((x) => x.kind).join(',');

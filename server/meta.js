@@ -345,14 +345,16 @@ async function assets(c) {
   ]);
   if (mine.status === 'rejected' && promo.status === 'rejected') throw mine.reason;
   const val = (x) => (x.status === 'fulfilled' ? x.value : []), byId = new Map();
-  for (const p of val(mine).concat(val(promo))) {
+  // Reklam hesabının tanıtabildiği sayfalar öne alınır; kullanıcının ilgisiz kişisel sayfaları sonda kalır.
+  const promoIds = new Set(val(promo).map((p) => String(p.id)));
+  for (const p of val(promo).concat(val(mine))) {
     const ig = p.instagram_business_account ? { id: String(p.instagram_business_account.id), username: p.instagram_business_account.username || '' } : null, old = byId.get(String(p.id));
     byId.set(String(p.id), { id: String(p.id), name: p.name || (old && old.name) || String(p.id), instagram: ig || (old && old.instagram) || null });
   }
   // Sayfada Instagram bilgisi gelmediyse ve reklam hesabına bağlı tek bir Instagram hesabı varsa o kullanılır.
   const only = val(igs).length === 1 ? { id: String(val(igs)[0].id), username: val(igs)[0].username || '' } : null;
   return {
-    pages: [...byId.values()].map((p) => ({ ...p, instagram: p.instagram || only })),
+    pages: [...byId.values()].map((p) => ({ ...p, instagram: p.instagram || (promoIds.has(p.id) ? only : null) })),
     pixels: val(pixels).map((p) => ({ id: String(p.id), name: p.name || p.id })),
     catalogs: val(cats), catalogError: cats.status === 'rejected' ? String(cats.reason && cats.reason.message || 'Kataloglar okunamadı.') : null,
   };
@@ -483,8 +485,9 @@ r.post('/publish', requireOwner, requireWritable, wrap(async (req, res) => {
     let cleaned = false;
     if (campaignId) { try { await graphDelete('/' + campaignId, accessToken); cleaned = true; } catch { /* aşağıda bildirilir */ } }
     audit(req.user.id, req.business.id, 'meta_yayin_hata', step + ': ' + String(e.message).slice(0, 200));
+    const twoFa = /two factor|2fac/i.test(String(e.message)) ? ' Çözüm: Meta\'yı panele bağlayan Facebook hesabında iki adımlı doğrulamayı aç, sonra Entegrasyon ekranından yeniden bağlan. İşletme portföyü bunu zorunlu tutuyor.' : '';
     const devMode = /development mode|geliştirme modunda/i.test(String(e.message)) ? ' Çözüm: Meta geliştirici panelinde Reggie ADS uygulamasını "Canlı" (Live) moda al; adımlar Entegrasyon ekranında yazıyor.' : '';
-    fail(e.status === 400 ? 400 : 502, step + ' adımında durdu. ' + e.message + devMode + (campaignId ? (cleaned ? ' Yarım kalan kampanya Meta\'dan silindi.' : ' Yarım kalan kampanya Meta\'da kapalı olarak kaldı; Reklam Yöneticisi\'nden silebilirsin.') : ''));
+    fail(e.status === 400 ? 400 : 502, step + ' adımında durdu. ' + e.message + devMode + twoFa + (campaignId ? (cleaned ? ' Yarım kalan kampanya Meta\'dan silindi.' : ' Yarım kalan kampanya Meta\'da kapalı olarak kaldı; Reklam Yöneticisi\'nden silebilirsin.') : ''));
   }
   audit(req.user.id, req.business.id, 'meta_yayin', name);
   await sync(req.business.id, { light: true }).catch(() => {});
