@@ -48,7 +48,7 @@ export function startMock({ secret = 'sir', port = 0 } = {}) {
     if (p === '/v27.0/act_111/promote_pages') return j({ data: [{ id: 'p3', name: 'Portföy Sayfası' }, { id: 'p1', name: 'Kafe Sayfası' }] });
     if (p === '/v27.0/act_111/instagram_accounts') return j({ data: [{ id: 'ig1', username: 'kafe' }, { id: 'ig9', username: 'diger' }] });
     if (p === '/v27.0/act_111') return j({ id: 'act_111', business: { id: 'biz1', name: 'Kafe İşletmesi' } });
-    if (p === '/v27.0/biz1/owned_product_catalogs') return j({ data: [{ id: 'k1', name: 'Ana katalog', product_count: 541, product_sets: { data: [{ id: 'ps1', name: 'Tüm ürünler', product_count: 541 }, { id: 'ps2', name: 'Çok satanlar', product_count: 25 }].concat(Object.entries(state.psets).map(([id, x]) => ({ id, name: x.name, product_count: 2 }))) } }] });
+    if (p === '/v27.0/biz1/owned_product_catalogs') return j({ data: [{ id: 'k1', name: 'Ana katalog', product_count: 541, product_sets: { data: [{ id: 'ps1', name: 'Tüm ürünler', product_count: 541 }, { id: 'ps2', name: 'Çok satanlar', product_count: 25 }].concat(Object.entries(state.psets).map(([id, x]) => ({ id, name: x.name, product_count: 2 }))) } }, { id: 'k2', name: 'İkinci katalog', product_count: 1, product_sets: { data: [{ id: 'ps9', name: 'All Products', product_count: 1 }] } }] });
     if (p === '/v27.0/biz1/client_product_catalogs') return j({ data: [] });
     if (p === '/v27.0/p1') return j({ id: 'p1', access_token: 'uzun-anahtar' });
     if (p === '/v27.0/p1/published_posts') return j({ data: [{ id: 'p1_900', message: 'Yeni sezon geldi', full_picture: 'https://ornek.com/a.jpg', created_time: '2026-12-01T10:00:00+0000', permalink_url: 'https://facebook.com/p1/posts/900' }] });
@@ -64,6 +64,8 @@ export function startMock({ secret = 'sir', port = 0 } = {}) {
     if (p === '/v27.0/search') return j({ data: [{ id: '6003107902433', name: 'Çorap', audience_size_upper_bound: 5000000, topic: 'Giyim' }, { id: '6003348604581', name: 'Moda', audience_size_upper_bound: 90000000 }] });
     // Katalog: ürünler, ürün setleri
     if (p === '/v27.0/k1/products') return j({ data: state.products });
+    if (p === '/v27.0/k2/products') return j({ data: [{ id: '901', retailer_id: 'x1', name: 'Atkı', price: '120,00 TL', availability: 'in stock' }] });
+    if (p === '/v27.0/k2/product_sets' && q.method !== 'POST') return j({ data: [{ id: 'ps9', name: 'All Products', product_count: 1 }] });
     if (p === '/v27.0/k1/product_sets' && q.method === 'POST') { const id = 'set' + (++state.seq); state.psets[id] = { name: form.get('name'), filter: form.get('filter') }; created.push({ kind: 'psets', id, body: Object.fromEntries(form) }); return j({ id }); }
     if (p === '/v27.0/k1/product_sets') return j({ data: [{ id: 'ps1', name: 'Tüm ürünler', product_count: 541 }].concat(Object.entries(state.psets).map(([id, x]) => ({ id, name: x.name, product_count: JSON.parse(x.filter).retailer_id.is_any.length }))) });
     if (q.method === 'POST' && state.psets[cid]) { state.psets[cid] = { name: form.get('name') || state.psets[cid].name, filter: form.get('filter') || state.psets[cid].filter }; writes.push({ id: cid, pset: true }); return j({ success: true }); }

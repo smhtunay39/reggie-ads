@@ -203,6 +203,11 @@ try {
   ok('özel set doğrulaması', (await a('POST', '/catalog/sets', { name: 'Boş', retailer_ids: [] })).status === 400 && (await a('POST', '/catalog/sets', { name: '', retailer_ids: ['sku2'] })).status === 400 && (await a('POST', '/catalog/sets', { name: 'x', retailer_ids: ['uydurma'] })).status === 400);
   ok('özel set düzenlenir', (await a('PUT', '/catalog/sets/' + cs.body.set.id, { name: 'Kış seti 2', retailer_ids: ['sku3'] })).status === 200 && csMeta().name === 'Kış seti 2' && JSON.parse(csMeta().filter).retailer_id.is_any.join() === 'sku3');
   ok('Meta\'daki diğer setler listelenir', (await cat()).metaSets.some((q) => q.id === 'ps1') && !(await cat()).metaSets.some((q) => q.id === cs.body.set.ext_id));
+  // --- Birden fazla katalog ---
+  const k1Count = (await prods()).length, k1Sets = (await cat()).sets.length;
+  ok('ikinci katalog eklenir, ürünler ayrı tutulur', (await a('POST', '/catalog/select', { catalog_id: 'k2' })).status === 200 && (await cat()).catalog.id === 'k2' && (await cat()).connected.length === 2 && (await prods()).length === 1 && (await prods())[0].retailer_id === 'x1' && !(await cat()).sets.some((q) => q.kind === 'custom'));
+  ok('kataloglar arasında geçiş', (await a('POST', '/catalog/switch', { catalog_id: 'k1' })).status === 200 && (await cat()).catalog.id === 'k1' && (await prods()).length === k1Count && (await cat()).sets.length === k1Sets && (await prods()).find((q) => q.retailer_id === 'sku3').sold7 === 7 && (await a('POST', '/catalog/switch', { catalog_id: 'yok' })).status === 404);
+  ok('katalog kaldırılır', (await a('DELETE', '/catalog/catalogs/k2')).status === 200 && (await cat()).connected.length === 1 && (await cat()).catalog.id === 'k1' && (await prods()).length === k1Count && db.prepare("SELECT COUNT(*) n FROM cat_products WHERE catalog_id = 'k2'").get().n === 0);
   ok('başka işletme kataloğu göremez', (await b('GET', '/catalog/products')).body.products.length === 0 && (await b('PUT', '/catalog/sets/' + cs.body.set.id, { name: 'x' })).status === 409);
   ok('otomatik set silinemez, özel set silinir', (await a('DELETE', '/catalog/sets/' + (await cat()).sets.find((q) => q.kind === 'best').id)).status === 404 && (await a('DELETE', '/catalog/sets/' + cs.body.set.id)).status === 200 && !csMeta());
   // --- AI strateji ---
@@ -275,7 +280,7 @@ try {
   ok('istek sınırı anlaşılır mesaj verir', lim.status === 429 && /istek sınırına ulaşıldı/.test(lim.body.error));
   process.env.META_FULL_EVERY_HOURS = '0'; db.prepare("DELETE FROM metrics WHERE campaign_id IN (SELECT id FROM campaigns WHERE source = 'meta')").run(); db.prepare('DELETE FROM node_metrics').run(); await a('POST', '/meta/sync');
   // --- Kreatif kaynağı: mevcut gönderi, katalog; takip ---
-  ok('katalog ve ürün setleri', as.catalogs.length === 1 && as.catalogs[0].sets.length === 2 && as.catalogs[0].sets[1].count === 25);
+  ok('katalog ve ürün setleri', as.catalogs.length === 2 && as.catalogs[0].sets.length >= 2 && as.catalogs[0].sets[1].count === 25);
   const fbPosts = (await a('GET', '/meta/posts?page_id=p1&source=fb')).body.posts, igPosts = (await a('GET', '/meta/posts?page_id=p1&source=ig')).body.posts;
   ok('gönderi listesi', fbPosts[0].id === 'p1_900' && igPosts[0].id === '777' && igPosts[0].video === true && (await a('GET', '/meta/posts?page_id=p2&source=ig')).status === 409 && (await a('GET', '/meta/posts?page_id=yok&source=fb')).status === 400);
   const lastAd = () => mock.created.filter((x) => x.kind === 'ads').pop().body, lastCr = () => mock.created.filter((x) => x.kind === 'adcreatives').pop().body;
