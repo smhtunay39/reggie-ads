@@ -21,7 +21,7 @@ app.use((req, res, next) => {
 });
 // Kampanya yayınlama isteği reklam görselini taşır; yalnızca o uç daha büyük gövde kabul eder.
 app.use('/api/meta/publish', express.json({ limit: '1mb' }));
-app.use('/api/design/logo', express.json({ limit: '1mb' }));
+app.use('/api/studio/logo', express.json({ limit: '1mb' }));
 // Meta'nın tasarımlı katalog beslemesini ve görsellerini okuduğu herkese açık adresler (oturum gerektirmez).
 app.use('/d', design.pub);
 app.use(express.json({ limit: '100kb' }));
@@ -38,7 +38,8 @@ app.use('/api/admin', require('./admin'));
 app.use('/api/meta', meta.router);
 app.use('/api/strategy', strategy.router);
 app.use('/api/catalog', catalog.router);
-app.use('/api/design', design.router);
+// Katalog tasarımı uçları '/api/studio' altındadır; '/api/design' Tasarım (istek) ekranına aittir.
+app.use('/api/studio', design.router);
 app.use('/api', require('./panel'));
 app.use('/api', (req, res) => res.status(404).json({ error: 'Bulunamadı.' }));
 
