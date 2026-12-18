@@ -493,8 +493,9 @@ r.get('/posts', wrap(async (req, res) => {
   res.json({ posts: rows.map((m) => ({ id: String(m.id), text: cut(m.message), image: m.full_picture || '', video: false, at: m.created_time || '', url: m.permalink_url || '' })) });
 }));
 
-r.post('/publish', requireOwner, requireWritable, wrap(async (req, res) => {
-  const c = conn(req.business.id), b = req.body || {};
+// Kampanya + reklam seti + reklamı Meta'da kapalı olarak oluşturur. Hem yayınlama ucu hem strateji motoru kullanır.
+async function publish(bid, userId, b) {
+  const c = conn(bid);
   if (!c || !c.account_id) fail(409, 'Önce Meta hesabını bağla.');
   if (!canPublish(c)) fail(409, NO_PUBLISH);
   // --- Doğrulama: Meta'ya tek bir çağrı gitmeden önce her alan kontrol edilir ---
@@ -546,7 +547,7 @@ r.post('/publish', requireOwner, requireWritable, wrap(async (req, res) => {
 
   const accessToken = open(c.token_enc), acct = '/act_' + c.account_id, minor = String(Math.round(budget * 100));
   const post = (path, params) => graphPost(path, params, accessToken);
-  let campaignId = null, step = 'Kampanya';
+  let campaignId = null, adsetId = null, adId = null, step = 'Kampanya';
   try {
     const camp = { name, objective: o.objective, status: 'PAUSED', special_ad_categories: '[]' };
     if (cbo) Object.assign(camp, { daily_budget: minor, bid_strategy: 'LOWEST_COST_WITHOUT_CAP' }); else camp.is_adset_budget_sharing_enabled = 'false';
@@ -565,7 +566,7 @@ r.post('/publish', requireOwner, requireWritable, wrap(async (req, res) => {
     else if (o.pixel) set.promoted_object = JSON.stringify({ pixel_id: pixel.id, custom_event_type: 'PURCHASE' });
     else if (o.page) set.promoted_object = JSON.stringify({ page_id: page.id });
     if (end) set.end_time = end;
-    const adsetId = (await post(acct + '/adsets', set)).id;
+    adsetId = (await post(acct + '/adsets', set)).id;
     let creative;
     if (source === 'upload') {
       step = 'Görsel';
@@ -588,20 +589,25 @@ r.post('/publish', requireOwner, requireWritable, wrap(async (req, res) => {
     step = 'Reklam';
     const ad = { name: str(b.ad_name, 120) || name + ' · reklam', adset_id: adsetId, creative: JSON.stringify({ creative_id: creativeId }), status: 'PAUSED' };
     if (track) ad.tracking_specs = JSON.stringify([{ 'action.type': ['offsite_conversion'], fb_pixel: [pixel.id] }]);
-    await post(acct + '/ads', ad);
+    adId = (await post(acct + '/ads', ad)).id;
   } catch (e) {
     // Yarım kalan kampanya Meta'da bırakılmaz.
     let cleaned = false;
     if (campaignId) { try { await graphDelete('/' + campaignId, accessToken); cleaned = true; } catch { /* aşağıda bildirilir */ } }
-    audit(req.user.id, req.business.id, 'meta_yayin_hata', step + ': ' + String(e.message).slice(0, 200));
+    audit(userId, bid, 'meta_yayin_hata', step + ': ' + String(e.message).slice(0, 200));
     const twoFa = /two factor|2fac/i.test(String(e.message)) ? ' Çözüm: Meta\'yı panele bağlayan Facebook hesabında iki adımlı doğrulamayı aç, sonra Entegrasyon ekranından yeniden bağlan. İşletme portföyü bunu zorunlu tutuyor.' : '';
     const devMode = /development mode|geliştirme modunda/i.test(String(e.message)) ? ' Çözüm: Meta geliştirici panelinde Reggie ADS uygulamasını "Canlı" (Live) moda al; adımlar Entegrasyon ekranında yazıyor.' : '';
     fail(e.status === 400 ? 400 : 502, step + ' adımında durdu. ' + e.message + devMode + twoFa + (campaignId ? (cleaned ? ' Yarım kalan kampanya Meta\'dan silindi.' : ' Yarım kalan kampanya Meta\'da kapalı olarak kaldı; Reklam Yöneticisi\'nden silebilirsin.') : ''));
   }
-  audit(req.user.id, req.business.id, 'meta_yayin', name);
+  audit(userId, bid, 'meta_yayin', name);
+  return { campaignId: String(campaignId), adsetId: String(adsetId), adId: String(adId), name };
+}
+
+r.post('/publish', requireOwner, requireWritable, wrap(async (req, res) => {
+  const out = await publish(req.business.id, req.user.id, req.body || {});
   await sync(req.business.id, { light: true }).catch(() => {});
-  const row = db.prepare("SELECT id FROM campaigns WHERE business_id = ? AND external_id = ?").get(req.business.id, String(campaignId));
-  res.json({ ok: true, id: row ? row.id : null, name });
+  const row = db.prepare("SELECT id FROM campaigns WHERE business_id = ? AND external_id = ?").get(req.business.id, out.campaignId);
+  res.json({ ok: true, id: row ? row.id : null, name: out.name });
 }));
 
 // Reklam setleri ya da reklamlar, seçilen aralığın rakamlarıyla.
@@ -669,4 +675,10 @@ r.delete('/', requireOwner, (req, res) => {
   res.json({ ok: true });
 });
 
-module.exports = { router: r, sync, syncAll, configured, apply, applyNode, remove, ruleOptions, canWrite: (bid) => canWrite(conn(bid)) };
+// Strateji motorunun kullandığı iç işlemler.
+const internals = {
+  conn, canPublish, assets: (bid) => assets(conn(bid)), listAudiences: (bid) => listAudiences(conn(bid)),
+  post: (bid, path, params) => graphPost(path, params, open(conn(bid).token_enc)),
+  account: (bid) => '/act_' + conn(bid).account_id,
+};
+module.exports = { router: r, sync, syncAll, configured, apply, applyNode, remove, publish, internals, ruleOptions, canWrite: (bid) => canWrite(conn(bid)) };

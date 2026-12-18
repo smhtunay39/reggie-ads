@@ -183,6 +183,41 @@ try {
   const rl = (await a('GET', '/rules?range=today')).body;
   ok('işlem özeti tarih aralığına göre', rl.counts.up >= 1 && rl.log.some((l) => l.node_id && /Geniş kitle/.test(l.campaign_name)) && (await a('GET', '/rules?range=yesterday')).body.log.length === 0);
   delete mock.state.adsets.s1.daily_budget; await a('PUT', '/meta/rules', { mode: 'live', adsets: false }); db.prepare("DELETE FROM actions WHERE business_id = ?").run(scRow.business_id); await a('POST', '/meta/sync');
+  // --- AI strateji ---
+  const st = async () => (await a('GET', '/strategy')).body;
+  ok('strateji seçenekleri', (await st()).strategy === null && (await a('GET', '/strategy?options=1')).body.options.catalogs[0].id === 'k1' && (await st()).tests.length === 4);
+  const sBody = { daily_budget: 400, target_roas: 3, min_days: 3, tests: ['broad_all', 'broad_best', 'retarget', 'lookalike'], text: 'Kış fırsatı', link: 'https://ornek.com', page_id: 'p1', pixel_id: 'px1', catalog_id: 'k1', set_all: 'ps1', set_best: 'ps2' };
+  ok('strateji doğrulaması', (await a('POST', '/strategy', { ...sBody, daily_budget: 300 })).status === 400 && (await a('POST', '/strategy', { ...sBody, tests: [] })).status === 400 && (await a('POST', '/strategy', { ...sBody, set_all: 'yok' })).status === 400 && (await a('POST', '/strategy', { ...sBody, target_roas: 50 })).status === 400);
+  const sNew = await a('POST', '/strategy', sBody);
+  ok('strateji taslağı: bütçe testlere bölünür', sNew.status === 200 && sNew.body.strategy.status === 'draft' && sNew.body.strategy.mode === 'dry' && sNew.body.strategy.tests.every((q) => q.budget === 100) && (await a('POST', '/strategy', sBody)).status === 409);
+  ok('kurulmadan başlatılamaz', (await a('POST', '/strategy/start')).status === 409);
+  mock.created.length = 0; mock.state.failAt = null;
+  const built = (await a('POST', '/strategy/build')).body.strategy, sCamps = mock.created.filter((q) => q.kind === 'campaigns'), sSets = mock.created.filter((q) => q.kind === 'adsets');
+  ok('test kampanyaları kapalı kurulur', built.status === 'ready' && built.tests.every((q) => q.status === 'ready') && sCamps.length === 4 && sCamps.every((q) => q.body.status === 'PAUSED' && q.body.name.startsWith('RGS // ')) && sSets.every((q) => q.body.daily_budget === '10000'));
+  const tgOf = (i) => JSON.parse(sSets[i].body.targeting), audNames = Object.values(mock.state.audiences).map((q) => q.name);
+  ok('test kitleleri', audNames.includes('Reggie · Site ziyaretçileri 30 gün') && audNames.includes('Reggie · Alışveriş yapanlar 60 gün') && audNames.includes('Reggie · Alışveriş yapanlar %3 benzer')
+    && !tgOf(0).custom_audiences && tgOf(0).targeting_automation.advantage_audience === 1 && tgOf(2).custom_audiences.length === 1 && tgOf(2).excluded_custom_audiences.length === 1 && tgOf(3).targeting_automation.advantage_audience === 0
+    && JSON.parse(sSets[1].body.promoted_object).product_set_id === 'ps2');
+  const started = (await a('POST', '/strategy/start')).body.strategy, extOf = (title) => db.prepare('SELECT * FROM strategy_tests WHERE title = ?').get(title);
+  ok('başlatınca kampanyalar yayına girer', started.status === 'running' && started.tests.every((q) => q.status === 'active') && mock.state.campaigns[extOf('Yeniden hedefleme').campaign_ext].effective_status === 'ACTIVE' && mock.state.ads[extOf('Yeniden hedefleme').ad_ext].effective_status === 'ACTIVE');
+  ok('süre dolmadan karar verilmez', (await a('POST', '/strategy/evaluate')).body.done.length === 0);
+  // Rakamlar: dört gün önce başlamış gibi; biri hedefin üstünde, biri altında, biri yeterince harcamamış.
+  db.prepare('UPDATE strategy_tests SET started_at = ?').run(new Date(Date.now() - 4 * 86400000).toISOString());
+  const feed = (title, spend, revenue) => { const cid = db.prepare('SELECT id FROM campaigns WHERE external_id = ?').get(extOf(title).campaign_ext).id; db.prepare('INSERT OR REPLACE INTO metrics (campaign_id, day, spend, revenue, conv, clicks, impr) VALUES (?,?,?,?,?,?,?)').run(cid, iso(1), spend, revenue, 3, 10, 100); };
+  feed('Geniş kitle · tüm ürünler', 300, 1500); feed('Geniş kitle · çok satanlar', 300, 300); feed('Yeniden hedefleme', 40, 0); feed('Benzer kitle', 300, 600);
+  let ev = (await a('POST', '/strategy/evaluate')).body;
+  ok('öneri modunda yalnızca öneri yazılır', ev.done.length === 2 && ev.done.every((q) => q.kind === 'dry') && ev.strategy.tests.every((q) => q.status === 'active') && mock.state.campaigns[extOf('Benzer kitle').campaign_ext].effective_status === 'ACTIVE' && (await a('POST', '/strategy/evaluate')).body.done.length === 0);
+  await a('PUT', '/strategy', { mode: 'live' }); ev = (await a('POST', '/strategy/evaluate')).body;
+  const tOf = (title) => ev.strategy.tests.find((q) => q.title === title);
+  ok('canlı modda verimsizler kapanır', tOf('Geniş kitle · çok satanlar').status === 'lost' && tOf('Benzer kitle').status === 'lost' && mock.state.campaigns[extOf('Benzer kitle').campaign_ext].effective_status === 'PAUSED' && tOf('Yeniden hedefleme').status === 'active');
+  ok('kazananın bütçesi %20 artar', tOf('Geniş kitle · tüm ürünler').status === 'won' && tOf('Geniş kitle · tüm ürünler').budget === 120 && mock.state.adsets[extOf('Geniş kitle · tüm ürünler').adset_ext].daily_budget === '12000' && ev.strategy.allocated === 220);
+  ok('bütçe artışı 72 saat bekler', (await a('POST', '/strategy/evaluate')).body.done.length === 0);
+  db.prepare("UPDATE strategy_tests SET budget_at = ? WHERE status = 'won'").run(new Date(Date.now() - 73 * 3600000).toISOString());
+  ok('sonraki adımda yeniden artar, toplam bütçeyi aşmaz', (await a('POST', '/strategy/evaluate')).body.strategy.tests.find((q) => q.status === 'won').budget === 144 && (await st()).strategy.allocated <= 400);
+  ok('durdur ve sürdür', (await a('POST', '/strategy/pause')).body.strategy.status === 'paused' && mock.state.campaigns[extOf('Geniş kitle · tüm ürünler').campaign_ext].effective_status === 'PAUSED' && (await a('POST', '/strategy/start')).body.strategy.status === 'running' && mock.state.campaigns[extOf('Benzer kitle').campaign_ext].effective_status === 'PAUSED');
+  ok('başka işletme stratejiyi göremez', (await b('GET', '/strategy')).body.strategy === null && (await b('POST', '/strategy/evaluate')).body.done.length === 0);
+  ok('sonlandırınca kampanyalar durur', (await a('DELETE', '/strategy')).status === 200 && (await st()).strategy === null && mock.state.campaigns[extOf('Geniş kitle · tüm ürünler').campaign_ext].effective_status === 'PAUSED');
+  for (const k of Object.keys(mock.state.audiences)) if (k !== '90001') delete mock.state.audiences[k];
   // --- Hedef kitleler ---
   const auds = async () => (await a('GET', '/meta/audiences')).body;
   ok('kitle listesi', (await auds()).audiences.length === 1 && (await auds()).audiences[0].type === 'Müşteri listesi' && (await auds()).audiences[0].low === 2000);

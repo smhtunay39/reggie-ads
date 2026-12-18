@@ -272,11 +272,59 @@ const SCREENS = {
   },
 
   async strat() {
-    return note('AI strateji, kampanyaları senin yerine kurup yönettiği için reklam hesabı bağlantısına ihtiyaç duyar. Bağlantı aşaması tamamlanınca bu ekran açılacak.', 'warn') +
-      box({ title: 'Nasıl çalışacak?', desc: 'Üç aşamalı otomatik büyüme döngüsü', body: cards([
-        { tag: 'Aşama 1', kind: 'info', title: 'Test', desc: 'Farklı kitle ve içerik eşleşmeleri küçük bütçelerle denenir: geniş kitle, ilgi alanı, site ziyaretçileri, en çok etkileşim alan gönderiler.' },
-        { tag: 'Aşama 2', kind: 'info', title: 'Ölçekleme', desc: 'Testte kazanan eşleşmelerin bütçesi artırılır, kaybedenler kapatılır.' },
-        { tag: 'Aşama 3', kind: 'info', title: 'Sürekli döngü', desc: 'Yeni ürün ve gönderiler geldikçe test yeniden başlar, kazananlar ana kampanyaya eklenir.' }]) });
+    const owner = S.me.role === 'owner';
+    let d = await api('GET', '/strategy');
+    const how = box({ title: 'Nasıl çalışır?', desc: 'Test et, kazananı büyüt, kaybedeni kapat', body: cards([
+      { tag: 'Aşama 1', kind: 'info', title: 'Test', desc: 'Seçtiğin testler eşit bütçeyle, katalog reklamı olarak kurulur. Her test en az birkaç gün ve bir günlük bütçesi kadar harcama yapmadan değerlendirilmez.' },
+      { tag: 'Aşama 2', kind: 'info', title: 'Ölçekleme', desc: 'Hedef ROAS\'ın üstündeki testin bütçesi 72 saatte bir %20 artar. Altında kalan kapatılır, bütçesi kazananlara kayar. Toplam, verdiğin günlük bütçeyi aşmaz.' },
+      { tag: 'Aşama 3', kind: 'warn', title: 'Sürekli döngü', desc: 'Yeni ürünler geldikçe testin yeniden başlaması sonraki sürümde eklenecek.' }]) });
+    if (!d.linked) return note('AI strateji kampanyaları Meta\'da kurup yönettiği için önce Meta hesabını bağlaman gerekiyor.', 'warn', 'Entegrasyona git', () => go('#/panel/integ')) + how;
+    if (!d.canPublish) return note('Strateji için Meta bağlantısında sayfa ve yayınlama izni gerekiyor. Entegrasyon ekranından yeniden bağlan.', 'warn', 'Entegrasyona git', () => go('#/panel/integ')) + how;
+    const st = d.strategy;
+    if (!st) {
+      if (!owner) return note('Stratejiyi yalnızca işletme sahibi kurabilir.', '') + how;
+      const T = S.stratNew || (S.stratNew = { tests: d.tests.map((t) => t.key), v: { daily_budget: 400, target_roas: 3, min_days: 3 }, cat: '' });
+      const o = T.options || (T.options = (await api('GET', '/strategy?options=1')).options || { pages: [], pixels: [], catalogs: [] });
+      const cats = o.catalogs.filter((k) => k.sets.length);
+      if (!o.pages.length || !o.pixels.length || !cats.length) return note('Strateji katalog reklamıyla çalışır. Bunun için reklam hesabında bir Facebook sayfası, bir piksel ve ürün seti olan bir katalog bulunmalı. ' + (!cats.length ? 'Katalog bulunamadı; Entegrasyon ekranında katalog izni eksik olabilir.' : !o.pixels.length ? 'Piksel bulunamadı.' : 'Sayfa bulunamadı.'), 'warn') + how;
+      const cat = cats.find((k) => k.id === T.cat) || cats[0], grab = () => { const f = app.querySelector('form.f'); if (f) Object.assign(T.v, Object.fromEntries(new FormData(f))); };
+      const per = Math.floor((Number(T.v.daily_budget) || 0) / Math.max(1, T.tests.length)), setOpts = cat.sets.map((x) => [x.id, x.name + ' (' + n(x.count) + ' ürün)']);
+      const guess = (re) => (cat.sets.find((x) => re.test(x.name)) || cat.sets[0]).id;
+      const pickTests = `<div class="field"><span class="flabel">Kurulacak testler</span><div class="grid" style="--min:240px">${d.tests.map((t) => { const onn = T.tests.includes(t.key); return `<button type="button" class="post${onn ? ' sel' : ''}" aria-pressed="${onn}" ${on(() => { grab(); T.tests = onn ? T.tests.filter((k) => k !== t.key) : T.tests.concat([t.key]); render(); })}><span class="cap" style="font-size:15px">${onn ? '✓ ' : ''}${esc(t.title)}</span><span class="small muted">${esc(t.desc)}</span></button>`; }).join('')}</div><span class="small muted">${T.tests.length} test seçili. Test başına en az ${d.minPerTest} ₺ gerekir; şu anki bütçeyle test başına ${n(per)} ₺ düşüyor.</span></div>`;
+      const catSeg = cats.length > 1 ? `<div class="field"><span class="flabel">Katalog</span><div class="choices">${cats.map((k) => `<button type="button" class="btn ghost sm${k.id === cat.id ? ' on' : ''}" aria-pressed="${k.id === cat.id}" ${on(() => { grab(); T.cat = k.id; delete T.v.set_all; delete T.v.set_best; render(); })}>${esc(k.name)}</button>`).join('')}</div></div>` : '';
+      return how + box({ title: 'Strateji kur', desc: 'Önce taslak oluşur; kampanyalar sen onaylayınca kurulur ve sen başlatana kadar harcama olmaz', body: pickTests + catSeg + form([
+        { name: 'daily_budget', label: 'Toplam günlük bütçe (₺)', type: 'number', value: T.v.daily_budget },
+        { name: 'target_roas', label: 'Hedef ROAS (bunun altı verimsiz sayılır)', type: 'number', value: T.v.target_roas },
+        { name: 'min_days', label: 'Bir test en az kaç gün çalışsın? (2–14)', type: 'number', value: T.v.min_days },
+        { name: 'set_all', label: 'Tüm ürünler seti', type: 'select', value: T.v.set_all || guess(/all|tüm/i), opts: setOpts },
+        { name: 'set_best', label: 'Çok satanlar seti', type: 'select', value: T.v.set_best || guess(/best|çok sat/i), opts: setOpts },
+        { name: 'page_id', label: 'Facebook sayfası', type: 'select', value: T.v.page_id || o.pages[0].id, opts: o.pages.map((x) => [x.id, x.name + (x.instagram ? ' · @' + x.instagram.username : '')]) },
+        { name: 'pixel_id', label: 'Piksel', type: 'select', value: T.v.pixel_id || o.pixels[0].id, opts: o.pixels.map((x) => [x.id, x.name]) },
+        { name: 'text', label: 'Reklam metni (bütün testlerde kullanılır)', type: 'area', value: T.v.text || '', ph: 'Ürün adı ve fiyatı katalogdan gelir; buraya genel mesajını yaz' },
+        { name: 'link', label: 'Site adresi', type: 'url', value: T.v.link || '', ph: 'https://' },
+      ], 'Taslağı oluştur', async (v) => { Object.assign(T.v, v); await api('POST', '/strategy', { ...v, daily_budget: Number(v.daily_budget), target_roas: Number(String(v.target_roas).replace(',', '.')), min_days: Number(v.min_days), tests: T.tests, catalog_id: cat.id }); S.stratNew = null; toast('Taslak oluşturuldu. Kampanyaları kurmak için bir sonraki adıma geç.'); await render(); }) });
+    }
+    // ---- Mevcut strateji ----
+    const STATUS = { draft: ['Taslak', 'info'], ready: ['Kuruldu, başlatılmadı', 'warn'], running: ['Çalışıyor', 'ok'], paused: ['Durduruldu', 'warn'] }, TS = { pending: ['Kurulacak', 'info'], ready: ['Kuruldu', 'info'], active: ['Test ediliyor', 'warn'], won: ['Kazanan', 'ok'], lost: ['Kapatıldı', 'bad'], error: ['Hata', 'bad'] };
+    const call = (m, path, okMsg, body) => act(() => api(m, '/strategy' + path, body), okMsg);
+    const ask = (title, label, text, fn) => () => modal(title, [], label, fn, text);
+    const acts = !owner ? '' : `<div class="rowact" style="justify-content:flex-start;flex-wrap:wrap">${{
+      draft: btn('Kampanyaları Meta\'da kur (kapalı)', ask('Kampanyaları kur', 'Kapalı olarak kur', st.tests.length + ' test kampanyası Meta\'da kapalı olarak kurulacak. Gerekirse yeniden hedefleme ve benzer kitleler de oluşturulur. Sen başlatana kadar harcama olmaz.', () => api('POST', '/strategy/build')), 'primary'),
+      ready: btn('Stratejiyi başlat', ask('Stratejiyi başlat', 'Başlat, harcama başlasın', 'Kurulan kampanyalar yayına alınacak ve Meta günde toplam ' + tl(st.tests.filter((t) => t.status === 'ready').reduce((a, t) => a + t.budget, 0)) + ' harcamaya başlayacak. Kararlar "Öneri" modunda başlar: panel ne yapacağını yazar, sen Canlı\'ya geçene kadar hiçbir şeyi kendi değiştirmez.', () => api('POST', '/strategy/start')), 'primary') + (st.tests.some((t) => t.status === 'error') ? btn('Hatalıları yeniden dene', call('POST', '/build', 'Yeniden denendi.'), 'ghost sm') : ''),
+      running: btn('Şimdi değerlendir', call('POST', '/evaluate', (r) => (r.done.length ? r.done.length + ' karar verildi, işlem geçmişine bak.' : 'Şu an karar verilecek test yok.')), 'sm') + btn('Durdur', ask('Stratejiyi durdur', 'Durdur', 'Çalışan bütün test kampanyaları Meta\'da durdurulacak. İstediğinde sürdürebilirsin.', () => api('POST', '/strategy/pause')), 'ghost sm'),
+      paused: btn('Sürdür', ask('Stratejiyi sürdür', 'Sürdür, harcama başlasın', 'Kapatılmamış test kampanyaları yeniden yayına alınacak ve harcama başlayacak.', () => api('POST', '/strategy/start')), 'primary'),
+    }[st.status]}${btn('Stratejiyi sonlandır', ask('Stratejiyi sonlandır', 'Sonlandır', 'Çalışan kampanyalar durdurulur ve strateji kapanır. Kampanyalar Meta\'da kapalı olarak kalır; istersen reklam yöneticisinden silebilirsin. Sonra yeni bir strateji kurabilirsin.', () => api('DELETE', '/strategy')), 'ghost sm')}</div>`;
+    const modeBox = owner && ['running', 'paused', 'ready'].includes(st.status) ? `<div class="field"><span class="flabel">Karar modu</span>${seg('Karar modu', ['Öneri', 'Canlı'], st.mode === 'live' ? 'Canlı' : 'Öneri', (o) => (o === 'Canlı' ? modal('Canlı moda geç', [], 'Canlı modu aç', () => api('PUT', '/strategy', { mode: 'live' }), 'Panel verimsiz test kampanyalarını Meta\'da kendisi kapatacak ve kazananların bütçesini artıracak. Önce birkaç gün Öneri modunda sonuçlara bakman önerilir.') : act(() => api('PUT', '/strategy', { mode: 'dry' }))()))}<span class="small muted">${st.mode === 'live' ? 'Kararlar Meta\'da uygulanıyor.' : 'Kararlar yalnızca işlem geçmişine "Öneri" olarak yazılıyor; Meta\'da hiçbir şey değişmiyor.'}</span></div>` : '';
+    const stage = (title, desc, list, empty) => box({ title, desc, body: table([['Test'], ['Durum'], ['Günlük bütçe', 1], ['Gün', 1], ['Harcanan', 1], ['Gelir', 1], ['ROAS', 1]],
+      list.map((t) => [esc(t.title) + (t.note ? `<small>${esc(t.note)}</small>` : ''), tag(TS[t.status][0], TS[t.status][1]), tl(t.budget), t.started ? n(t.days) : '–', tl(t.spend), tl(t.revenue), roas(t.revenue, t.spend)]), empty, 720) });
+    const KIND = { up: ['Bütçe artırma', 'ok'], off: ['Kapatma', 'bad'], dry: ['Öneri', 'info'], error: ['Hata', 'bad'], info: ['Bilgi', ''] };
+    return kpis([['Günlük bütçe', tl(st.daily_budget), 'Dağıtılan ' + tl(st.allocated)], ['Hedef ROAS', String(st.target_roas).replace('.', ',') + 'x', 'En az ' + st.min_days + ' gün test'], ['Harcanan', tl(st.spend), 'Başlangıçtan beri'], ['Gelir', tl(st.revenue)], ['ROAS', roas(st.revenue, st.spend)]]) +
+      box({ title: 'Strateji', desc: STATUS[st.status][0] + (st.started ? ' · ' + day(st.started.slice(0, 10)) + ' tarihinde başladı' : ''), body: acts + modeBox +
+        (owner ? form([{ name: 'target_roas', label: 'Hedef ROAS', type: 'number', value: st.target_roas }, { name: 'min_days', label: 'En az test süresi (gün)', type: 'number', value: st.min_days }], 'Ayarları kaydet', act((v) => api('PUT', '/strategy', { target_roas: Number(String(v.target_roas).replace(',', '.')), min_days: Number(v.min_days) }), 'Ayarlar kaydedildi.')) : '') }) +
+      stage('Aşama 1 · Test', 'Değerlendirme süresi dolmamış ya da henüz karar verilmemiş testler', st.tests.filter((t) => ['pending', 'ready', 'active'].includes(t.status)), 'Bu aşamada test yok.') +
+      stage('Aşama 2 · Ölçekleme', 'Hedefin üstünde kalan, bütçesi büyütülen testler', st.tests.filter((t) => t.status === 'won'), 'Henüz kazanan yok.') +
+      (st.tests.some((t) => ['lost', 'error'].includes(t.status)) ? stage('Kapatılanlar', 'Hedefin altında kalan ya da kurulamayan testler', st.tests.filter((t) => ['lost', 'error'].includes(t.status)), '') : '') +
+      box({ title: 'İşlem geçmişi', desc: 'Stratejinin verdiği kararlar', body: table([['Zaman'], ['Tür'], ['Test'], ['İşlem']], st.log.map((l) => [stamp(l.at), tag((KIND[l.kind] || [l.kind, ''])[0], (KIND[l.kind] || [0, ''])[1]), esc(l.test || '–'), esc(l.text)]), 'Henüz işlem yok.', 700) });
   },
 
   async opt() {
