@@ -219,8 +219,16 @@ try {
   ok('besleme herkese açık ve doğru', feedRes.status === 200 && feedLines[0].startsWith('id,title,') && feedLines.length === dNew.body.design.products + 1 && /"\d+\.\d\d TRY"/.test(feedLines[1]) && feedLines[1].includes('https://panel.ornek.com/d/') && (await raw('/d/yanlis-anahtar/feed.csv')).status === 404);
   const imgUrl = new URL(/"(https:\/\/panel\.ornek\.com\/d\/[^"]+\.jpg\?v=[0-9a-f]+)"/.exec(feedLines[1])[1]), pic = await raw(imgUrl.pathname + imgUrl.search), picBuf = Buffer.from(await pic.arrayBuffer());
   ok('tasarımlı ürün görseli', pic.status === 200 && picBuf[0] === 0xff && picBuf.length > 5000 && (await raw(imgUrl.pathname.replace(/\d+\.jpg$/, '999999.jpg'))).status === 404);
+  // Yeni katalog Meta'da henüz boşken set açılamaz; ekran yeniden açıldığında kendiliğinden tamamlanır.
+  mock.state.emptyCat = true; const dWait = await a('POST', '/studio/designs', { template: 'b1' }); mock.state.emptyCat = false;
+  ok('boş katalogda set beklemeye alınır', dWait.status === 200 && !dWait.body.design.ext_set && /Meta ürünleri işliyor/.test(dWait.body.design.note));
+  const dLater = (await dz()).designs.find((q) => q.id === dWait.body.design.id);
+  ok('set sonradan kendiliğinden oluşur', !!dLater.ext_set && !dLater.note && (await a('DELETE', '/studio/designs/' + dWait.body.design.id)).status === 200);
+  const fitSvg = await (await import('../server/design.js')).default.render({ bg: '#FFFFFF', layers: [{ t: 'text', x: 0, y: 0, w: 260, text: '{{sale_price}}', size: 60, weight: 800, lines: 1 }] }, { name: 'x', price: 849.9, sale_price: 749.9 }, null);
+  ok('uzun fiyat kesilmeden çizilir', fitSvg[0] === 0xff && fitSvg.length > 2000);
   ok('tasarım doğrulaması', (await a('POST', '/studio/designs', { template: 'yok' })).status === 400 && (await a('POST', '/studio/designs', { template: 'b1', set_id: 999999 })).status === 400 && (await b('POST', '/studio/designs', { template: 'b1' })).status === 409);
-  ok('besleme yeniden okutulur', (await a('POST', '/studio/designs/' + dNew.body.design.id + '/refresh')).status === 200 && mock.state.uploads.length === 2 && (await b('POST', '/studio/designs/' + dNew.body.design.id + '/refresh')).status === 404);
+  const upBefore = mock.state.uploads.length;
+  ok('besleme yeniden okutulur', (await a('POST', '/studio/designs/' + dNew.body.design.id + '/refresh')).status === 200 && mock.state.uploads.length === upBefore + 1 && (await b('POST', '/studio/designs/' + dNew.body.design.id + '/refresh')).status === 404);
   // --- Şablon editörü: kendi şablonların ---
   const mySpec = { bg: '#112233', layers: [{ t: 'product', x: 0, y: 0, w: 1080, h: 800, fit: 'cover', r: 20 }, { t: 'text', x: 40, y: 840, w: 600, text: '{{name}} · {{sale_price}}', size: 48, weight: 700, color: '#ffffff', lines: 2 }, { t: 'rect', x: 700, y: 840, w: 300, h: 150, fill: 'javascript:alert(1)', r: 9999, o: 5, when: 'sale' }, { t: 'script', x: 0 }, { t: 'logo', x: 20, y: 20, w: 200, h: 100 }] };
   const tNew = await a('POST', '/studio/templates', { name: 'Benim şablonum', spec: mySpec }), tGet = (await a('GET', '/studio/templates/' + tNew.body.id)).body;

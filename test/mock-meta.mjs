@@ -65,6 +65,7 @@ export function startMock({ secret = 'sir', port = 0 } = {}) {
     // Tasarımlı katalog: yeni katalog, piksel bağlama, besleme
     if (p === '/v27.0/biz1/owned_product_catalogs' && q.method === 'POST') { const id = 'kat' + (++state.seq); state.dcats[id] = { name: form.get('name'), vertical: form.get('vertical') }; return j({ id }); }
     const dps = /^\/v27\.0\/(kat\d+)\/product_sets$/.exec(p);
+    if (dps && q.method === 'POST' && state.dcats[dps[1]] && state.emptyCat) return j({ error: { message: 'Empty product set', error_user_msg: 'Boş ürün seti oluşturulmasına izin vermiyoruz.', code: 100 } }, 400);
     if (dps && q.method === 'POST' && state.dcats[dps[1]]) { const id = 'dset' + (++state.seq); state.psets[id] = { name: form.get('name'), filter: form.get('filter') }; state.dcats[dps[1]].set = id; return j({ id }); }
     const dk = /^\/v27\.0\/(kat\d+)\/(external_event_sources|product_feeds)$/.exec(p);
     if (dk && q.method === 'POST' && state.dcats[dk[1]]) { if (dk[2] === 'product_feeds') { const id = 'feed' + (++state.seq); state.dcats[dk[1]].feed = id; state.dcats[dk[1]].schedule = JSON.parse(form.get('schedule')); return j({ id }); } state.dcats[dk[1]].pixels = JSON.parse(form.get('external_event_sources')); return j({ success: true }); }

@@ -146,8 +146,9 @@ async function render(specIn, product, logo, size = 1080) {
     } else {
       const text = l.text.replace(/\{\{(\w+)\}\}/g, (m, k) => (typeof f[k] === 'string' ? f[k] : '')).trim();
       if (!text) continue;
-      const lines = wrap(text, l.w, l.size, l.weight, l.lines), anchor = { left: 'start', center: 'middle', right: 'end' }[l.align], ax = l.align === 'left' ? l.x : l.align === 'center' ? l.x + l.w / 2 : l.x + l.w;
-      lines.forEach((line, i) => parts.push(`<text x="${ax}" y="${l.y + l.size * 0.82 + i * l.size * 1.18}" font-family="${l.font}" font-weight="${l.weight}" font-size="${l.size}" fill="${l.color}" text-anchor="${anchor}"${l.strike ? ' text-decoration="line-through"' : ''}>${xml(line)}</text>`));
+      const per = l.weight >= 700 ? 0.6 : 0.55, size = l.lines === 1 && text.length * l.size * per > l.w ? Math.max(12, Math.floor(l.w / (text.length * per))) : l.size;
+      const lines = l.lines === 1 ? [text] : wrap(text, l.w, size, l.weight, l.lines), anchor = { left: 'start', center: 'middle', right: 'end' }[l.align], ax = l.align === 'left' ? l.x : l.align === 'center' ? l.x + l.w / 2 : l.x + l.w;
+      lines.forEach((line, i) => parts.push(`<text x="${ax}" y="${l.y + l.size * 0.82 + i * size * 1.18}" font-family="${l.font}" font-weight="${l.weight}" font-size="${size}" fill="${l.color}" text-anchor="${anchor}"${l.strike ? ' text-decoration="line-through"' : ''}>${xml(line)}</text>`));
     }
   }
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1080" viewBox="0 0 1080 1080"><defs>${defs.join('')}</defs><rect width="1080" height="1080" fill="${spec.bg}"/>${parts.join('')}</svg>`;
@@ -221,7 +222,17 @@ async function pushAllSet(bid, d) {
   const filter = JSON.stringify({ retailer_id: { is_any: ids } });
   if (d.ext_set) { try { await M.post(bid, '/' + d.ext_set, { filter }); return; } catch { /* set silinmişse yeniden oluşturulur */ } }
   const made = await M.post(bid, '/' + d.ext_catalog + '/product_sets', { name: 'Tüm ürünler', filter });
-  if (made.id) db.prepare('UPDATE designs SET ext_set = ? WHERE id = ?').run(String(made.id), d.id);
+  if (made.id) db.prepare('UPDATE designs SET ext_set = ?, note = NULL WHERE id = ?').run(String(made.id), d.id);
+}
+const WAITING = 'Meta ürünleri işliyor. Ürün seti hazır olunca "Reklam oluştur" düğmesi kendiliğinden çıkar; genelde birkaç dakika sürer.';
+// Seti henüz oluşmamış tasarımlar için, ekran her açıldığında (en çok iki dakikada bir) yeniden denenir.
+const lastTry = new Map();
+async function retrySets(bid, catalogId) {
+  for (const d of db.prepare('SELECT * FROM designs WHERE business_id = ? AND catalog_id = ? AND ext_catalog IS NOT NULL AND ext_set IS NULL').all(bid, catalogId)) {
+    if (Date.now() - (lastTry.get(d.id) || 0) < 120000) continue;
+    lastTry.set(d.id, Date.now());
+    try { await pushAllSet(bid, d); } catch (e) { db.prepare('UPDATE designs SET note = ? WHERE id = ?').run(/boş|empty/i.test(e.message) ? WAITING : 'Ürün seti oluşturulamadı: ' + String(e.message).slice(0, 200), d.id); }
+  }
 }
 // Katalog eşitlemesinden sonra çağrılır: o kataloğa bağlı tasarımların setlerini yeniler.
 async function refreshSets(bid, catalogId) {
@@ -235,12 +246,13 @@ const active = (bid) => { const c = M.conn(bid); if (!c || !c.catalog_id) fail(4
 const designRow = (d) => ({ id: d.id, name: d.name, template: d.template, set_id: d.set_id, catalog_id: d.catalog_id, ext_catalog: d.ext_catalog, ext_set: d.ext_set, note: d.note, created: d.created_at,
   products: productsOf(d).filter((p) => p.url).length, feed: base() + '/d/' + d.token + '/feed.csv' });
 
-r.get('/', (req, res) => {
+r.get('/', wrap2(async (req, res) => {
   const bid = req.business.id, c = M.conn(bid);
+  if (c && c.catalog_id) await retrySets(bid, c.catalog_id).catch(() => {});
   res.json({ templates: BUILTIN.map((t) => ({ id: t.id, name: t.name, builtin: true })).concat(db.prepare('SELECT id, name FROM design_templates WHERE business_id = ? ORDER BY id DESC').all(bid).map((t) => ({ id: 'u' + t.id, name: t.name, builtin: false }))),
     logo: !!logoOf(bid), logoAt: (logoOf(bid) || {}).at || '', publicUrl: /^https:\/\//.test(base()),
     designs: db.prepare('SELECT * FROM designs WHERE business_id = ? AND catalog_id = ? ORDER BY id DESC').all(bid, (c && c.catalog_id) || '').map(designRow) });
-});
+}));
 
 // Önizleme: seçilen şablonun gerçek bir ürünle çizilmiş hali.
 r.get('/preview.jpg', wrap2(async (req, res) => {
@@ -325,7 +337,8 @@ r.post('/designs', requireOwner, requireWritable, wrap2(async (req, res) => {
     const feed = String(madeFeed.id);
     try { await M.post(bid, '/' + feed + '/uploads', { url: feedUrl }); } catch (e) { notes.push('İlk yükleme başlatılamadı, Meta gece kendisi çekecek: ' + e.message); }
     db.prepare('UPDATE designs SET ext_catalog = ?, ext_feed = ? WHERE id = ?').run(ext, feed, id);
-    try { await pushAllSet(bid, db.prepare('SELECT * FROM designs WHERE id = ?').get(id)); } catch (e) { notes.push('Ürün seti oluşturulamadı: ' + e.message); }
+    // Yeni katalog ilk dakikalarda boştur (Meta beslemeyi henüz işlememiştir) ve boş kataloğa set açılamaz; set sonradan kendiliğinden denenir.
+    try { await pushAllSet(bid, db.prepare('SELECT * FROM designs WHERE id = ?').get(id)); } catch (e) { notes.push(WAITING); }
     db.prepare('UPDATE designs SET note = ? WHERE id = ?').run(notes.join(' ') || null, id);
   } catch (e) {
     if (ext) await M.del(bid, '/' + ext).catch(() => {});
@@ -340,7 +353,7 @@ r.post('/designs/:id/refresh', requireOwner, requireWritable, wrap2(async (req, 
   const d = db.prepare('SELECT * FROM designs WHERE id = ? AND business_id = ?').get(Number(req.params.id), req.business.id) || fail(404, 'Tasarım bulunamadı.');
   if (!d.ext_feed) fail(409, 'Bu tasarımın Meta beslemesi yok.');
   await M.post(req.business.id, '/' + d.ext_feed + '/uploads', { url: base() + '/d/' + d.token + '/feed.csv' });
-  await pushAllSet(req.business.id, d).catch(() => {});
+  lastTry.delete(d.id);
   res.json({ ok: true });
 }));
 r.delete('/designs/:id', requireOwner, requireWritable, wrap2(async (req, res) => {
