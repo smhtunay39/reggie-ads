@@ -330,7 +330,17 @@ const OBJECTIVES = {
   sales: { objective: 'OUTCOME_SALES', goal: 'OFFSITE_CONVERSIONS', pixel: true },
   traffic: { objective: 'OUTCOME_TRAFFIC', goal: 'LINK_CLICKS' },
   awareness: { objective: 'OUTCOME_AWARENESS', goal: 'REACH', page: true },
+  engagement: { objective: 'OUTCOME_ENGAGEMENT', goal: 'POST_ENGAGEMENT' },
+  // Mesaj reklamı: tıklayan kişi siteye değil, işletmeyle yazışmaya gider.
+  messages: { objective: 'OUTCOME_ENGAGEMENT', goal: 'CONVERSATIONS', page: true, msg: true },
 };
+const CHANNELS = {
+  messenger: { dest: 'MESSENGER', cta: 'MESSAGE_PAGE', link: 'https://fb.com/messenger_doc/' },
+  whatsapp: { dest: 'WHATSAPP', cta: 'WHATSAPP_MESSAGE', link: 'https://api.whatsapp.com/send' },
+  instagram: { dest: 'INSTAGRAM_DIRECT', cta: 'INSTAGRAM_MESSAGE', link: 'https://www.instagram.com/' },
+};
+// Satışta dönüşümler Meta Reklam Yöneticisi'nin varsayılanıyla sayılır: tıklamadan sonra 7 gün, görüntülemeden sonra 1 gün.
+const ATTRIBUTION = JSON.stringify([{ event_type: 'CLICK_THROUGH', window_days: 7 }, { event_type: 'VIEW_THROUGH', window_days: 1 }]);
 const CTAS = ['SHOP_NOW', 'LEARN_MORE', 'ORDER_NOW', 'GET_OFFER', 'SIGN_UP', 'CONTACT_US'];
 const NO_PUBLISH = 'Kampanya yayınlamak için Meta bağlantısında sayfa izni gerekiyor. Entegrasyon ekranından yeniden bağlan.';
 // Reklam hesabının bağlı olduğu işletme portföyündeki ürün katalogları ve ürün setleri.
@@ -608,7 +618,10 @@ async function publish(bid, userId, b) {
   // Kreatif kaynağı: yüklenen görsel, mevcut Facebook / Instagram gönderisi ya da katalog.
   const source = ['upload', 'post_fb', 'post_ig', 'catalog'].includes(b.source) ? b.source : 'upload';
   const cta = CTAS.includes(b.cta) ? b.cta : 'LEARN_MORE', description = str(b.description, 100);
-  const needText = source === 'upload' || source === 'catalog', needLink = source !== 'post_fb';
+  const chan = o.msg ? (CHANNELS[b.channel] || fail(400, 'Mesajın hangi uygulamada açılacağını seç.')) : null;
+  if (chan && source !== 'upload') fail(400, 'Mesaj reklamında görsel ya da video yüklenir.');
+  if (chan && b.media === 'carousel') fail(400, 'Mesaj reklamında tek görsel ya da video kullanılır.');
+  const needText = source === 'upload' || source === 'catalog', needLink = source !== 'post_fb' && !chan;
   const text = str(b.text, 2000) || (needText ? fail(400, 'Reklam metnini yaz.') : ''), headline = str(b.headline, 100) || (source === 'upload' ? fail(400, 'Başlığı yaz.') : '');
   let link = null;
   if (needLink) {
@@ -643,6 +656,10 @@ async function publish(bid, userId, b) {
   const pixel = have.pixels.find((p) => p.id === String(b.pixel_id)) || null;
   if (o.pixel && !pixel && source !== 'catalog') fail(400, 'Satış kampanyası için piksel seç.');
   const useIg = b.instagram !== false && page.instagram;
+  if (chan && chan.dest === 'INSTAGRAM_DIRECT') { if (!page.instagram) fail(400, 'Bu sayfaya bağlı bir Instagram hesabı yok; Instagram mesajı için başka sayfa ya da uygulama seç.'); link = new URL(chan.link + encodeURIComponent(page.instagram.username)); }
+  else if (chan) link = new URL(chan.link);
+  // Düğme: mesaj reklamında yazışmayı açar, diğerlerinde siteye götürür.
+  const action = (to) => (chan ? { type: chan.cta, value: { app_destination: chan.dest } } : { type: cta, value: { link: to || link.href } });
   let catalog = null, pset = null;
   if (source === 'catalog') {
     catalog = have.catalogs.find((k) => k.id === String(b.catalog_id)) || fail(400, 'Katalog seç.');
@@ -674,15 +691,22 @@ async function publish(bid, userId, b) {
     else if (o.pixel) set.promoted_object = JSON.stringify({ pixel_id: pixel.id, custom_event_type: 'PURCHASE' });
     else if (o.page) set.promoted_object = JSON.stringify({ page_id: page.id });
     if (end) set.end_time = end;
-    adsetId = (await post(acct + '/adsets', set)).id;
+    if (chan) set.destination_type = chan.dest;
+    if (o.pixel) set.attribution_spec = ATTRIBUTION;
+    try { adsetId = (await post(acct + '/adsets', set)).id; }
+    catch (e) {
+      // İlişkilendirme ayarını kabul etmeyen hesapta reklam seti Meta'nın varsayılanıyla kurulur.
+      if (!set.attribution_spec || !/attribution|ilişkilendirme/i.test(e.message)) throw e;
+      delete set.attribution_spec; adsetId = (await post(acct + '/adsets', set)).id;
+    }
     let creative;
     if (media === 'carousel') {
-      const story = { page_id: page.id, link_data: { link: link.href, message: text, multi_share_optimized: false, multi_share_end_card: false, call_to_action: { type: cta, value: { link: link.href } },
+      const story = { page_id: page.id, link_data: { link: link.href, message: text, multi_share_optimized: false, multi_share_end_card: false, call_to_action: action(),
         child_attachments: cards.map((x) => Object.assign({ link: x.link, image_hash: x.hash, name: x.name, call_to_action: { type: cta, value: { link: x.link } } }, description ? { description } : {})) } };
       if (useIg) story.instagram_user_id = page.instagram.id;
       creative = { object_story_spec: JSON.stringify(story) };
     } else if (media === 'video') {
-      const story = { page_id: page.id, video_data: { video_id: video.video_id, image_url: video.thumb, message: text, title: headline, call_to_action: { type: cta, value: { link: link.href } } } };
+      const story = { page_id: page.id, video_data: { video_id: video.video_id, image_url: video.thumb, message: text, title: headline, call_to_action: action() } };
       if (description) story.video_data.link_description = description;
       if (useIg) story.instagram_user_id = page.instagram.id;
       creative = { object_story_spec: JSON.stringify(story) };
@@ -690,7 +714,7 @@ async function publish(bid, userId, b) {
       step = 'Görsel';
       const img = await post(acct + '/adimages', { bytes: m[2] });
       const hash = (Object.values(img.images || {})[0] || {}).hash || fail(502, 'Meta görseli kabul etmedi.');
-      const story = { page_id: page.id, link_data: { image_hash: hash, link: link.href, message: text, name: headline, call_to_action: { type: cta, value: { link: link.href } } } };
+      const story = { page_id: page.id, link_data: { image_hash: hash, link: link.href, message: text, name: headline, call_to_action: action() } };
       if (description) story.link_data.description = description;
       if (useIg) story.instagram_user_id = page.instagram.id;
       creative = { object_story_spec: JSON.stringify(story) };
@@ -715,7 +739,8 @@ async function publish(bid, userId, b) {
     audit(userId, bid, 'meta_yayin_hata', step + ': ' + String(e.message).slice(0, 200));
     const twoFa = /two factor|2fac/i.test(String(e.message)) ? ' Çözüm: Meta\'yı panele bağlayan Facebook hesabında iki adımlı doğrulamayı aç, sonra Entegrasyon ekranından yeniden bağlan. İşletme portföyü bunu zorunlu tutuyor.' : '';
     const devMode = /development mode|geliştirme modunda/i.test(String(e.message)) ? ' Çözüm: Meta geliştirici panelinde Reggie ADS uygulamasını "Canlı" (Live) moda al; adımlar Entegrasyon ekranında yazıyor.' : '';
-    fail(e.status === 400 ? 400 : 502, step + ' adımında durdu. ' + e.message + devMode + twoFa + (campaignId ? (cleaned ? ' Yarım kalan kampanya Meta\'dan silindi.' : ' Yarım kalan kampanya Meta\'da kapalı olarak kaldı; Reklam Yöneticisi\'nden silebilirsin.') : ''));
+    const wa = chan && chan.dest === 'WHATSAPP' && /whatsapp/i.test(String(e.message)) ? ' Çözüm: Facebook sayfasına bir WhatsApp Business numarası bağlı olmalı (Sayfa ayarları > Bağlı hesaplar > WhatsApp).' : '';
+    fail(e.status === 400 ? 400 : 502, step + ' adımında durdu. ' + e.message + devMode + twoFa + wa + (campaignId ? (cleaned ? ' Yarım kalan kampanya Meta\'dan silindi.' : ' Yarım kalan kampanya Meta\'da kapalı olarak kaldı; Reklam Yöneticisi\'nden silebilirsin.') : ''));
   }
   audit(userId, bid, 'meta_yayin', name);
   return { campaignId: String(campaignId), adsetId: String(adsetId), adId: String(adId), name };

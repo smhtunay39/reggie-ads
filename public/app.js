@@ -81,7 +81,9 @@ const newCampaign = (draft) => { S.draft = draft || {}; go('#/panel/new'); };
 
 // ---------- Meta'da kampanya yayınlama sihirbazı (Kampanya -> Reklam seti -> Reklam) ----------
 const PUB_STEPS = ['Kampanya', 'Reklam seti', 'Reklam'];
-const PUB_GOALS = [['sales', 'Satış'], ['traffic', 'Trafik'], ['awareness', 'Bilinirlik']];
+const PUB_GOALS = [['sales', 'Satış'], ['traffic', 'Trafik'], ['messages', 'Mesaj'], ['engagement', 'Etkileşim'], ['awareness', 'Bilinirlik']];
+const PUB_GOAL_HINT = { sales: 'Sitede satın alma. Piksel gerekir.', traffic: 'Siteye olabildiğince çok tıklama.', messages: 'WhatsApp, Messenger ya da Instagram\'dan yazışma başlatır; sitesi olmayan işletmeler için.', engagement: 'Beğeni, yorum ve paylaşım.', awareness: 'Olabildiğince çok kişiye gösterim.' };
+const PUB_CHANNELS = [['whatsapp', 'WhatsApp', 'WhatsApp\'tan yaz'], ['messenger', 'Messenger', 'Mesaj gönder'], ['instagram', 'Instagram Direct', 'Mesaj gönder']];
 const PUB_CTAS = { SHOP_NOW: 'Alışveriş yap', LEARN_MORE: 'Daha fazla bilgi', ORDER_NOW: 'Sipariş ver', GET_OFFER: 'Teklifi al', SIGN_UP: 'Kaydol', CONTACT_US: 'Bize ulaşın' };
 const pubGrab = () => { const f = app.querySelector('form.f'); if (f) Object.assign(S.pub.v, Object.fromEntries(new FormData(f))); delete S.pub.v.file; pubCards(); };
 // Çoklu görselde her kartın başlığı ve adresi form alanlarından kartın kendisine taşınır.
@@ -144,7 +146,7 @@ function pubImage(file) {
 const pubPrice = (v) => Number(v).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ₺';
 const pubHost = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
 function pubPreviewHtml(c, f) {
-  const cta = esc(PUB_CTAS[f.cta] || PUB_CTAS.SHOP_NOW), host = esc(pubHost(f.link) || 'siteniz.com'), ph = (t) => `<span class="ap-ph">${esc(t)}</span>`;
+  const cta = esc(c.cta || PUB_CTAS[f.cta] || PUB_CTAS.SHOP_NOW), host = esc(c.host || pubHost(f.link) || 'siteniz.com'), ph = (t) => `<span class="ap-ph">${esc(t)}</span>`;
   const im = (src, alt) => (src ? `<img alt="${esc(alt || '')}" referrerpolicy="no-referrer" src="${esc(src)}">` : `<div class="ap-empty">${esc(alt || 'Görsel seçilmedi')}</div>`);
   const strip = (title, desc) => `<div class="ap-strip"><div><span class="ap-host">${host}</span><b>${title}</b>${desc ? `<span class="ap-desc">${desc}</span>` : ''}</div><span class="ap-cta">${cta}</span></div>`;
   const slide = (src, alt, title, desc) => `<div class="ap-card">${im(src, alt)}<div class="ap-cardfoot"><div><b>${title}</b>${desc ? `<span class="ap-desc">${desc}</span>` : ''}</div><span class="ap-cta">${cta}</span></div></div>`;
@@ -192,7 +194,7 @@ async function publishWizard(ms) {
     { name: 'objective', label: 'Kampanya amacı', type: 'radio', value: v.objective, opts: PUB_GOALS },
     { name: 'budget_level', label: 'Bütçe nerede yönetilsin?', type: 'radio', value: v.budget_level, opts: [['adset', 'Reklam setinde'], ['campaign', 'Kampanyada (Meta setler arasında dağıtır)']] },
     { name: 'daily_budget', label: 'Günlük bütçe (₺)', type: 'number', value: v.daily_budget },
-  ], 'İlerle', next(() => (!(Number(v.daily_budget) >= 1) ? 'Günlük bütçeyi yaz.' : ''))) + '<p class="small muted">Etkileşim, potansiyel müşteri formu ve uygulama kampanyaları sonraki aşamada eklenecek.</p>' });
+  ], 'İlerle', next(() => (!(Number(v.daily_budget) >= 1) ? 'Günlük bütçeyi yaz.' : ''))) + '<p class="small muted">' + PUB_GOALS.map((g) => '<b>' + esc(g[1]) + ':</b> ' + esc(PUB_GOAL_HINT[g[0]])).join(' ') + ' Potansiyel müşteri formu ve uygulama kampanyaları sonraki aşamada eklenecek.</p>' });
   if (P.step === 1) {
     const sales = v.objective === 'sales';
     if (sales && !as.pixels.length) return head + box({ title: 'Reklam seti', body: note('Bu reklam hesabında piksel bulunamadı. Satış kampanyası için piksel şart; Trafik ya da Bilinirlik amacını seçebilirsin.', 'warn', 'Amaca dön', goStep(0)) });
@@ -211,7 +213,10 @@ async function publishWizard(ms) {
   if (!as.pages.length) return head + box({ title: 'Reklam', body: note('Meta bu bağlantı için hiç Facebook sayfası göstermedi. Yeniden bağlanırken Meta izin ekranında reklamın çıkacağı sayfayı ve işletmeyi seçili bırak. Bağlanan kişi o sayfada yetkili olmalı.', 'warn', S.me.role === 'owner' ? 'Yeniden bağlan' : '', async () => { location.href = (await api('POST', '/meta/connect')).url; }) + `<div>${btn('Sayfaları yeniden yükle', () => { pubGrab(); P.assets = null; render(); }, 'ghost sm')}</div>` });
   // Kreatif kaynağı: görsel yükleme, mevcut gönderi ya da katalog.
   const pg = as.pages.find((x) => x.id === v.page_id) || as.pages[0], sales = v.objective === 'sales', hasCat = sales && (as.catalogs || []).some((k) => k.sets.length);
-  const SRC = [['upload', 'Manuel yükleme'], ['post_fb', 'Facebook gönderisi']].concat(pg.instagram && ms.instagram ? [['post_ig', 'Instagram gönderisi']] : [], hasCat ? [['catalog', 'Katalog']] : []);
+  const msg = v.objective === 'messages', chans = PUB_CHANNELS.filter((x) => x[0] !== 'instagram' || pg.instagram), chan = msg ? (chans.find((x) => x[0] === v.channel) || chans[0]) : null;
+  const SRC = msg ? [['upload', 'Manuel yükleme']] : [['upload', 'Manuel yükleme'], ['post_fb', 'Facebook gönderisi']].concat(pg.instagram && ms.instagram ? [['post_ig', 'Instagram gönderisi']] : [], hasCat ? [['catalog', 'Katalog']] : []);
+  if (!SRC.some((x) => x[0] === v.source)) v.source = 'upload';
+  if (msg && P.media === 'carousel') P.media = 'image';
   if (!SRC.some((x) => x[0] === v.source)) v.source = 'upload';
   const src = v.source, setSrc = (o) => { pubGrab(); v.source = SRC.find((x) => x[1] === o)[0]; v.post_id = ''; render(); };
   const srcSeg = `<div class="field"><span class="flabel">Kreatif kaynak</span>${seg('Kreatif kaynak', SRC.map((x) => x[1]), SRC.find((x) => x[0] === src)[1], setSrc)}${!hasCat && sales ? `<span class="small muted">${esc(as.catalogError ? 'Katalog okunamadı: ' + as.catalogError : 'Katalog seçeneği, bu reklam hesabının işletmesinde ürün seti olan bir katalog bulununca açılır. Entegrasyon ekranında eksik izin var mı kontrol et.')}</span>` : ''}</div>`;
@@ -219,7 +224,8 @@ async function publishWizard(ms) {
   const pageSeg = `<div class="field"><span class="flabel">Hangi sayfa adına yayınlansın?</span><div class="choices">${as.pages.map((x) => `<button type="button" class="btn ghost sm${x.id === pg.id ? ' on' : ''}" aria-pressed="${x.id === pg.id}" ${on(() => { pubGrab(); v.page_id = x.id; v.post_id = ''; render(); })}>${esc(x.name + (x.instagram ? ' · @' + x.instagram.username : ' · Instagram bağlı değil'))}</button>`).join('')}</div></div>`;
   let media = '';
   const kind = src === 'upload' ? (PUB_MEDIA.some((x) => x[0] === P.media) ? P.media : 'image') : '', cards = P.cards || (P.cards = []);
-  const kindSeg = `<div class="field"><span class="flabel">Biçim</span>${seg('Biçim', PUB_MEDIA.map((x) => x[1]), (PUB_MEDIA.find((x) => x[0] === kind) || PUB_MEDIA[0])[1], (o) => { pubGrab(); P.media = PUB_MEDIA.find((x) => x[1] === o)[0]; render(); })}</div>`;
+  const kinds = PUB_MEDIA.filter((x) => !msg || x[0] !== 'carousel');
+  const kindSeg = `<div class="field"><span class="flabel">Biçim</span>${seg('Biçim', kinds.map((x) => x[1]), (PUB_MEDIA.find((x) => x[0] === kind) || PUB_MEDIA[0])[1], (o) => { pubGrab(); P.media = PUB_MEDIA.find((x) => x[1] === o)[0]; render(); })}</div>`;
   if (kind === 'carousel') media = kindSeg + `<div class="field"><label for="pubfiles">Görseller (2 ile 10 arası, JPG ya da PNG, en az 600 × 600)</label><input id="pubfiles" type="file" name="file" multiple accept="image/jpeg,image/png" ${on(async (files) => {
       pubGrab(); const room = 10 - cards.length, list = [].concat(files).slice(0, Math.max(0, room)); let bad = '';
       if (!list.length) return toast('En çok 10 görsel eklenebilir.', true);
@@ -244,7 +250,7 @@ async function publishWizard(ms) {
       { name: 'text', label: 'Reklam metni', type: 'area', value: v.text || '', ph: 'Görselin üstünde görünen ana metin' },
       { name: 'headline', label: src === 'catalog' ? 'Başlık (boşsa ürün adı kullanılır)' : 'Başlık', value: v.headline || '', required: src !== 'catalog', ph: src === 'catalog' ? '{{product.name}}' : 'Örn. Yeni sezon çoraplar' },
       { name: 'description', label: src === 'catalog' ? 'Açıklama (boşsa ürün fiyatı kullanılır)' : 'Açıklama (isteğe bağlı)', value: v.description || '', required: false, ph: src === 'catalog' ? '{{product.price}}' : '' },
-    ]).concat(src === 'post_fb' ? [] : [
+    ]).concat(src === 'post_fb' || msg ? [] : [
       { name: 'link', label: src === 'catalog' ? 'Site adresi (ürünler kendi sayfasına gider)' : 'Tıklayınca gidilecek adres', type: 'url', value: v.link || '', ph: 'https://' },
       { name: 'cta', label: 'Düğme yazısı', type: 'radio', value: v.cta, opts: as.ctas.map((k) => [k, PUB_CTAS[k] || k]) },
     ]);
@@ -258,15 +264,15 @@ async function publishWizard(ms) {
     modal('Meta\'ya gönder', [], 'Kapalı olarak oluştur', async () => {
       const pre = String(v.aud || '').startsWith('p:') ? au.presets.find((x) => 'p:' + x.id === v.aud) : null, one = String(v.aud || '').startsWith('c:') ? [v.aud.slice(2)] : [];
       const tgt = pre ? { age_min: pre.age_min, age_max: pre.age_max, gender: pre.gender, interests: pre.interests, include_audiences: pre.include.map((x) => x.id), exclude_audiences: pre.exclude.map((x) => x.id) } : { age_min: Number(v.age_min), age_max: Number(v.age_max), include_audiences: one };
-      const r = await api('POST', '/meta/publish', { ...v, ...tgt, source: src, page_id: page.id, pixel_id: v.pixel_id || (as.pixels[0] || {}).id || '', track: v.track !== 'off', catalog_id: cs[0], product_set_id: cs[1], advantage: v.advantage !== 'off', daily_budget: Number(v.daily_budget), image: kind === 'image' ? P.image.data : '', media: kind, cards: kind === 'carousel' ? cards.map((c) => ({ hash: c.hash, headline: c.h, link: c.l })) : [], video: kind === 'video' ? P.video.token : '' });
+      const r = await api('POST', '/meta/publish', { ...v, ...tgt, source: src, channel: chan ? chan[0] : '', page_id: page.id, pixel_id: v.pixel_id || (as.pixels[0] || {}).id || '', track: v.track !== 'off', catalog_id: cs[0], product_set_id: cs[1], advantage: v.advantage !== 'off', daily_budget: Number(v.daily_budget), image: kind === 'image' ? P.image.data : '', media: kind, cards: kind === 'carousel' ? cards.map((c) => ({ hash: c.hash, headline: c.h, link: c.l })) : [], video: kind === 'video' ? P.video.token : '' });
       S.pub = null; S.draft = {}; S.plat = 'Meta'; toast('"' + r.name + '" Meta\'da kapalı olarak oluşturuldu.'); location.hash = '#/panel/ads';
     }, '"' + v.name + '" · ' + (PUB_GOALS.find((g) => g[0] === v.objective) || [])[1] + ' · günlük ' + tl(Number(v.daily_budget)) + ' · ' + SRC.find((x) => x[0] === src)[1] + (kind && kind !== 'image' ? ' (' + PUB_MEDIA.find((x) => x[0] === kind)[1].toLocaleLowerCase('tr') + ')' : '') + ' · ' + page.name + (page.instagram ? ' ve @' + page.instagram.username : '') + '. Kampanya, reklam seti ve reklam Meta\'da kapalı olarak oluşturulacak; açana kadar harcama olmaz.'); };
   // Katalog önizlemesi için panelde bağlı katalogdan birkaç örnek ürün alınır (yoksa boş kartlar gösterilir).
   if (src === 'catalog' && !P.prevProducts) P.prevProducts = await api('GET', '/catalog/products').then((r) => r.products.filter((x) => x.image).slice(0, 5)).catch(() => []);
   const selPost = (src === 'post_fb' || src === 'post_ig') ? ((P.posts || {})[pg.id + ':' + src] || []).find((x) => x.id === v.post_id) : null;
-  P.prev = () => ({ src, kind, page: pg.name, image: P.image && P.image.data, cards, video: P.video, post: selPost, products: P.prevProducts || [] });
+  P.prev = () => ({ src, kind, cta: chan ? chan[2] : '', host: chan ? chan[1] : '', page: pg.name, image: P.image && P.image.data, cards, video: P.video, post: selPost, products: P.prevProducts || [] });
   const preview = `<aside class="adprev" aria-label="Reklam önizlemesi"><span class="flabel">Önizleme</span><div id="adprev">${pubPreviewHtml(P.prev(), v)}</div></aside>`;
-  return head + box({ title: 'Reklam', desc: 'İnsanların göreceği içerik', body: '<div class="pubgrid"><div class="pubmain">' + pageSeg + srcSeg + form(F, 'Meta\'ya gönder', send, back).replace(/^<form[^>]*>/, (m0) => m0 + media) +
+  return head + box({ title: 'Reklam', desc: 'İnsanların göreceği içerik', body: '<div class="pubgrid"><div class="pubmain">' + pageSeg + (msg ? `<div class="field"><span class="flabel">Mesaj hangi uygulamada açılsın?</span>${seg('Mesaj uygulaması', chans.map((x) => x[1]), chan[1], (o) => { pubGrab(); v.channel = chans.find((x) => x[1] === o)[0]; render(); })}<span class="small muted">${esc(chan[0] === 'whatsapp' ? 'Facebook sayfana bir WhatsApp Business numarası bağlı olmalı; değilse Meta reklamı kabul etmez.' : chan[0] === 'instagram' ? 'Mesajlar @' + pg.instagram.username + ' hesabının gelen kutusuna düşer.' : 'Mesajlar ' + pg.name + ' sayfasının Messenger gelen kutusuna düşer.')}</span></div>` : '') + (SRC.length > 1 ? srcSeg : '') + form(F, 'Meta\'ya gönder', send, back).replace(/^<form[^>]*>/, (m0) => m0 + media) +
     (src === 'catalog' ? '<p class="small muted">Katalog reklamında görseller ve fiyatlar katalogdan gelir. Metinlerde {{product.name}}, {{product.current_price}} (indirim varsa indirimli fiyat), {{product.brand}} gibi alanları kullanabilirsin; Meta her ürün için doldurur.</p>' : src === 'post_fb' ? '<p class="small muted">Facebook gönderisi olduğu gibi reklam olur; metni ve bağlantısı gönderiden gelir.</p>' : '') + '</div>' + preview + '</div>' });
 }
 

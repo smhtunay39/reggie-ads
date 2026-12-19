@@ -5,15 +5,18 @@ Kendi test ortamında doğrulanmış ama gerçek Meta hesabında henüz denenmem
 ## Bekleyenler
 
 - [ ] **Strateji başlatma.** Kurulum denendi (iki "RGS //" kampanyası kapalı kuruldu). Kalan: reklam setinde kitle ve ürün setini kontrol etmek, "Attribution setting" satırında ne yazdığına bakmak, sonra Öneri modunda başlatıp birkaç gün önerileri izlemek. Bütçe günlüktür (200 ₺ = günde 200 ₺).
-- [ ] **Çoklu görsel reklamı.** 3 görselle kapalı kampanya aç, Meta'da önizlemeye bak: kart sırası, kart başlıkları, adresler.
-- [ ] **Video reklamı.** 10-20 MB bir videoyla kapalı kampanya aç: yükleme yüzdesi, "Meta videoyu işliyor", kapak görseli, Meta'daki önizleme.
-- [ ] **Canlı reklam önizlemesi.** Kampanya oluşturmanın 3. adımında sağdaki önizleme yazdıkça güncelleniyor mu; tek görsel, çoklu görsel, video, Facebook gönderisi ve katalogda mantıklı görünüyor mu.
+- [x] **Çoklu görsel reklamı.** 3 görselle kapalı kampanya aç, Meta'da önizlemeye bak: kart sırası, kart başlıkları, adresler.
+- [x] **Video reklamı.** 10-20 MB bir videoyla kapalı kampanya aç: yükleme yüzdesi, "Meta videoyu işliyor", kapak görseli, Meta'daki önizleme.
+- [x] **Canlı reklam önizlemesi.** Kampanya oluşturmanın 3. adımında sağdaki önizleme yazdıkça güncelleniyor mu; tek görsel, çoklu görsel, video, Facebook gönderisi ve katalogda mantıklı görünüyor mu.
 - [ ] **Kurallar Canlı modda.** Öneri modundaki öneriler mantıklıysa Canlı'ya al, bir kuralın gerçekten uyguladığını gör. Reklam seti seviyesi açıkken de dene.
-- [ ] **Şablon editörü.** Kendi şablonunu yap (rozeti ürün fotoğrafındaki yazıyla çakışmayacak yere al), onunla tasarımlı katalog oluştur.
+- [x] **Şablon editörü.** Kendi şablonunu yap (rozeti ürün fotoğrafındaki yazıyla çakışmayacak yere al), onunla tasarımlı katalog oluştur.
 - [ ] **Tasarımlı kataloğun günlük yenilenmesi.** Ertesi gün Meta'da fiyat ya da ürün değişikliği yansımış mı.
-- [ ] **Rakamların Meta ile uyuşması.** "Son 30 gün" artık Meta'daki gibi dün biter. Güncellemeden sonra harcanan, gösterim ve erişim Meta Reklam Yöneticisi'ndeki "Son 30 gün" ile aynı mı (ilk denemede bir günlük kayma vardı).
-- [ ] **Erişim ve sıklık sütunları.** Reklam yöneticisinde Erişim ve Sıklık dolu geliyor mu; Meta Reklam Yöneticisi'ndeki aynı dönemin rakamlarıyla uyuşuyor mu.
-- [ ] **Toplu işlem.** Birkaç kapalı test kampanyasını seçip toplu sil; birkaçını toplu durdur ya da yayına al. Onay penceresindeki liste doğru mu.
+- [x] **Rakamların Meta ile uyuşması.** "Son 30 gün" artık Meta'daki gibi dün biter. Güncellemeden sonra harcanan, gösterim ve erişim Meta Reklam Yöneticisi'ndeki "Son 30 gün" ile aynı mı (ilk denemede bir günlük kayma vardı).
+- [x] **Erişim ve sıklık sütunları.** Reklam yöneticisinde Erişim ve Sıklık dolu geliyor mu; Meta Reklam Yöneticisi'ndeki aynı dönemin rakamlarıyla uyuşuyor mu.
+- [x] **Toplu işlem.** Birkaç kapalı test kampanyasını seçip toplu sil; birkaçını toplu durdur ya da yayına al. Onay penceresindeki liste doğru mu.
+- [ ] **Mesaj reklamı.** Amaç olarak "Mesaj" seç; WhatsApp (sayfaya WhatsApp Business numarası bağlı olmalı), Messenger ve Instagram Direct ile birer kapalı kampanya aç, Meta'da önizlemede düğmeye ve hedefe bak.
+- [ ] **Etkileşim reklamı.** Amaç olarak "Etkileşim" seç, bir Facebook gönderisiyle kapalı kampanya aç.
+- [ ] **İlişkilendirme ayarı.** Yeni açılan bir Satış kampanyasının reklam setinde "7 gün tıklama, 1 gün görüntüleme" yazıyor mu (eskiden 1 gün tıklama çıkıyordu). Strateji kampanyaları için: mevcut stratejiyi silip yeniden kur.
 
 ## Tamamlananlar
 

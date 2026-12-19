@@ -95,6 +95,7 @@ export function startMock({ secret = 'sir', port = 0 } = {}) {
     if (q.method === 'POST' && made) {
       const kind = made[1], body = Object.fromEntries(form); delete body.access_token; delete body.appsecret_proof;
       if (state.failAt === kind) return j({ error: { message: 'Invalid parameter', error_user_msg: 'Meta bu adımı reddetti.', code: 100 } }, 400);
+      if (kind === 'adsets' && state.noAttribution && body.attribution_spec) { state.attributionRejected = (state.attributionRejected || 0) + 1; return j({ error: { message: 'Invalid attribution_spec for this account', code: 100 } }, 400); }
       const id = 'n' + (++state.seq); created.push({ kind, id, body });
       if (kind === 'campaigns') state.campaigns[id] = { name: body.name, objective: body.objective, effective_status: body.status, ...(body.daily_budget ? { daily_budget: body.daily_budget } : {}) };
       if (kind === 'adsets') state.adsets[id] = { name: body.name, campaign_id: body.campaign_id, effective_status: body.status, ...(body.daily_budget ? { daily_budget: body.daily_budget } : {}) };

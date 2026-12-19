@@ -342,6 +342,26 @@ try {
   const kat = await a('POST', '/meta/publish', { ...pub, name: 'Katalog satışı', source: 'catalog', catalog_id: 'k1', product_set_id: 'ps2', image: '', headline: '' });
   const kc = mock.created.find((x) => x.kind === 'campaigns').body, ks = mock.created.find((x) => x.kind === 'adsets').body, ktpl = JSON.parse(lastCr().object_story_spec).template_data;
   ok('katalog reklamı', kat.status === 200 && JSON.parse(kc.promoted_object).product_catalog_id === 'k1' && JSON.parse(ks.promoted_object).product_set_id === 'ps2' && lastCr().product_set_id === 'ps2' && ktpl.name === '{{product.name}}' && ktpl.description === '{{product.current_price}}');
+  // --- Yeni amaçlar: mesaj ve etkileşim; satışta ilişkilendirme ayarı ---
+  const setOf = () => mock.created.find((q) => q.kind === 'adsets').body, crOf = () => JSON.parse(mock.created.find((q) => q.kind === 'adcreatives').body.object_story_spec);
+  mock.created.length = 0;
+  ok('satışta 7 gün tıklama + 1 gün görüntüleme', (await a('POST', '/meta/publish', { ...pub, name: 'İlişkilendirme' })).status === 200 && JSON.stringify(JSON.parse(setOf().attribution_spec)) === JSON.stringify([{ event_type: 'CLICK_THROUGH', window_days: 7 }, { event_type: 'VIEW_THROUGH', window_days: 1 }]) && !setOf().destination_type);
+  mock.created.length = 0; mock.state.noAttribution = true;
+  const noAttr = await a('POST', '/meta/publish', { ...pub, name: 'İlişkilendirmesiz' }); mock.state.noAttribution = false;
+  ok('ilişkilendirme reddedilirse varsayılanla kurulur', noAttr.status === 200 && mock.state.attributionRejected === 1 && !setOf().attribution_spec && mock.created.filter((q) => q.kind === 'adsets').length === 1);
+  const msgPub = { ...pub, objective: 'messages', pixel_id: '', link: '', cta: '' };
+  mock.created.length = 0;
+  const waPub = await a('POST', '/meta/publish', { ...msgPub, name: 'WhatsApp', channel: 'whatsapp' }), waCr = crOf().link_data;
+  ok('WhatsApp mesaj reklamı', waPub.status === 200 && mock.created.find((q) => q.kind === 'campaigns').body.objective === 'OUTCOME_ENGAGEMENT' && setOf().destination_type === 'WHATSAPP' && setOf().optimization_goal === 'CONVERSATIONS' && JSON.parse(setOf().promoted_object).page_id === 'p1' && !setOf().attribution_spec
+    && waCr.link === 'https://api.whatsapp.com/send' && waCr.call_to_action.type === 'WHATSAPP_MESSAGE' && waCr.call_to_action.value.app_destination === 'WHATSAPP' && !waCr.call_to_action.value.link);
+  mock.created.length = 0;
+  const igm = await a('POST', '/meta/publish', { ...msgPub, name: 'Direct', channel: 'instagram' }), igCr = crOf().link_data;
+  ok('Instagram ve Messenger mesaj reklamı', igm.status === 200 && setOf().destination_type === 'INSTAGRAM_DIRECT' && igCr.link === 'https://www.instagram.com/kafe' && igCr.call_to_action.type === 'INSTAGRAM_MESSAGE'
+    && (mock.created.length = 0, (await a('POST', '/meta/publish', { ...msgPub, name: 'Messenger', channel: 'messenger' })).status === 200) && setOf().destination_type === 'MESSENGER' && crOf().link_data.call_to_action.type === 'MESSAGE_PAGE');
+  ok('mesaj reklamı doğrulaması', (await a('POST', '/meta/publish', { ...msgPub, channel: 'telgraf' })).status === 400 && (await a('POST', '/meta/publish', { ...msgPub, channel: 'instagram', page_id: 'p3' })).status === 400
+    && (await a('POST', '/meta/publish', { ...msgPub, channel: 'whatsapp', source: 'post_fb', post_id: 'p1_100' })).status === 400 && (await a('POST', '/meta/publish', { ...msgPub, channel: 'whatsapp', media: 'carousel', cards: [] })).status === 400);
+  mock.created.length = 0;
+  ok('etkileşim reklamı', (await a('POST', '/meta/publish', { ...pub, objective: 'engagement', name: 'Etkileşim', pixel_id: '' })).status === 200 && setOf().optimization_goal === 'POST_ENGAGEMENT' && mock.created.find((q) => q.kind === 'campaigns').body.objective === 'OUTCOME_ENGAGEMENT' && !setOf().attribution_spec && crOf().link_data.call_to_action.value.link === 'https://ornek.com/urun');
   // --- Manuel yükleme: çoklu görsel (dönen kart) ve video ---
   const ih1 = await a('POST', '/meta/image', { image: img }), ih2 = await a('POST', '/meta/image', { image: img });
   ok('görsel ayrı yüklenir', ih1.status === 200 && /^h/.test(ih1.body.hash) && ih2.body.hash !== ih1.body.hash && (await a('POST', '/meta/image', { image: 'data:text/html;base64,AAAA' })).status === 400 && (await b('POST', '/meta/image', { image: img })).status === 409);
