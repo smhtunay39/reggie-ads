@@ -580,7 +580,7 @@ async function publish(bid, userId, b) {
     else if (source === 'post_ig') creative = { object_id: page.id, instagram_user_id: page.instagram.id, source_instagram_media_id: postId, call_to_action: JSON.stringify({ type: cta, value: { link: link.href } }) };
     else {
       // Katalog: metinlerdeki {{product.name}} gibi alanları Meta her ürün için kendisi doldurur.
-      const story = { page_id: page.id, template_data: { message: text, link: link.href, name: headline || '{{product.name}}', description: description || '{{product.price}}', call_to_action: { type: cta } } };
+      const story = { page_id: page.id, template_data: { message: text, link: link.href, name: headline || '{{product.name}}', description: description || '{{product.current_price}}', call_to_action: { type: cta } } };
       if (useIg) story.instagram_user_id = page.instagram.id;
       creative = { product_set_id: pset.id, object_story_spec: JSON.stringify(story) };
     }

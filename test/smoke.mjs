@@ -333,7 +333,7 @@ try {
   mock.created.length = 0;
   const kat = await a('POST', '/meta/publish', { ...pub, name: 'Katalog satışı', source: 'catalog', catalog_id: 'k1', product_set_id: 'ps2', image: '', headline: '' });
   const kc = mock.created.find((x) => x.kind === 'campaigns').body, ks = mock.created.find((x) => x.kind === 'adsets').body, ktpl = JSON.parse(lastCr().object_story_spec).template_data;
-  ok('katalog reklamı', kat.status === 200 && JSON.parse(kc.promoted_object).product_catalog_id === 'k1' && JSON.parse(ks.promoted_object).product_set_id === 'ps2' && lastCr().product_set_id === 'ps2' && ktpl.name === '{{product.name}}' && ktpl.description === '{{product.price}}');
+  ok('katalog reklamı', kat.status === 200 && JSON.parse(kc.promoted_object).product_catalog_id === 'k1' && JSON.parse(ks.promoted_object).product_set_id === 'ps2' && lastCr().product_set_id === 'ps2' && ktpl.name === '{{product.name}}' && ktpl.description === '{{product.current_price}}');
   ok('katalog doğrulaması', (await a('POST', '/meta/publish', { ...pub, source: 'catalog', catalog_id: 'k1', product_set_id: 'yok' })).status === 400 && (await a('POST', '/meta/publish', { ...pub, objective: 'traffic', source: 'catalog', catalog_id: 'k1', product_set_id: 'ps1' })).status === 400);
   ok('üye yayınlayamaz', (await b('POST', '/meta/publish', pub)).status === 409);
   // --- Yeniden adlandırma, silme, ek sütunlar, kampanyaya göre süzme ---
