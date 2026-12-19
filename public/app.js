@@ -94,7 +94,7 @@ async function pubVideo(P, file) {
   if (!file || !/\.(mp4|mov)$/i.test(file.name)) throw new Error('MP4 ya da MOV bir video seç.');
   if (file.size > 200 * 1048576) throw new Error('Video en çok 200 MB olabilir.');
   const V = P.video = { name: file.name, size: file.size, state: 'receiving', pct: 0 }, alive = () => S.pub === P && P.video === V;
-  const paint = () => { const el = document.getElementById('vidbox'); if (el && alive()) el.innerHTML = pubVideoHtml(V); };
+  const paint = () => { const el = document.getElementById('vidbox'); if (el && alive()) { el.innerHTML = pubVideoHtml(V); pubPreviewPaint(); } };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   paint();
   try {
@@ -138,6 +138,42 @@ function pubImage(file) {
     rd.readAsDataURL(file);
   });
 }
+// ---------- Reklam önizlemesi: yazdıkça güncellenen yaklaşık akış görünümü ----------
+const pubPrice = (v) => Number(v).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ₺';
+const pubHost = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
+function pubPreviewHtml(c, f) {
+  const cta = esc(PUB_CTAS[f.cta] || PUB_CTAS.SHOP_NOW), host = esc(pubHost(f.link) || 'siteniz.com'), ph = (t) => `<span class="ap-ph">${esc(t)}</span>`;
+  const im = (src, alt) => (src ? `<img alt="${esc(alt || '')}" referrerpolicy="no-referrer" src="${esc(src)}">` : `<div class="ap-empty">${esc(alt || 'Görsel seçilmedi')}</div>`);
+  const strip = (title, desc) => `<div class="ap-strip"><div><span class="ap-host">${host}</span><b>${title}</b>${desc ? `<span class="ap-desc">${desc}</span>` : ''}</div><span class="ap-cta">${cta}</span></div>`;
+  const slide = (src, alt, title, desc) => `<div class="ap-card">${im(src, alt)}<div class="ap-cardfoot"><div><b>${title}</b>${desc ? `<span class="ap-desc">${desc}</span>` : ''}</div><span class="ap-cta">${cta}</span></div></div>`;
+  const headline = f.headline ? esc(f.headline) : ph('Başlık'), desc = f.description ? esc(f.description) : '';
+  let text = f.text ? esc(f.text) : ph('Reklam metni burada görünür'), body, note = '';
+  if (c.src === 'post_fb' || c.src === 'post_ig') {
+    const post = c.post;
+    text = post ? esc(post.text || '') : ph('Gönderi seçilmedi');
+    body = `<div class="ap-media">${im(post && post.image, post ? 'Gönderide görsel yok' : 'Gönderi seçilmedi')}</div>` + (c.src === 'post_ig' && f.link ? strip(cta, '') : '');
+  } else if (c.src === 'catalog') {
+    const fill = (t, p, d) => (t ? esc(t.replace(/\{\{product\.name\}\}/g, p.name).replace(/\{\{product\.(current_price|price|sale_price)\}\}/g, (m0, k) => pubPrice(k === 'price' ? p.price : p.sale_price && k !== 'price' ? p.sale_price : p.price)).replace(/\{\{product\.[a-z_]+\}\}/g, '…')) : esc(d));
+    const items = (c.products || []).length ? c.products : [1, 2, 3].map((i) => ({ name: 'Ürün ' + i, price: 0, image: '' }));
+    body = `<div class="ap-rail">${items.map((p) => slide(p.image, p.image ? p.name : 'Ürün görseli', fill(f.headline, p, p.name), fill(f.description, p, p.price ? pubPrice(p.sale_price || p.price) : 'Fiyat'))).join('')}</div>`;
+    note = (c.products || []).length ? 'Bağlı kataloğundan örnek ürünlerle. Tasarımlı katalogda görseller şablonlu gelir; hangi ürünün gösterileceğini Meta kişiye göre seçer.' : 'Ürün görselleri ve fiyatlar katalogdan gelir; hangi ürünün gösterileceğini Meta kişiye göre seçer.';
+  } else if (c.kind === 'carousel') {
+    const cs = c.cards.length ? c.cards : [{}, {}];
+    body = `<div class="ap-rail">${cs.map((x, i) => slide(x.data, x.data ? x.name : (i + 1) + '. görsel', (f['card_h_' + i] !== undefined ? f['card_h_' + i] : x.h) ? esc(f['card_h_' + i] !== undefined ? f['card_h_' + i] : x.h) : headline, desc)).join('')}</div>`;
+  } else if (c.kind === 'video') {
+    const V = c.video;
+    body = `<div class="ap-media ap-video">${im(V && V.state === 'ready' ? V.thumb : '', V ? (V.state === 'ready' ? 'Kapak görseli' : V.state === 'error' ? 'Video yüklenemedi' : 'Video hazırlanıyor…') : 'Video seçilmedi')}<span class="ap-play" aria-hidden="true">▶</span></div>` + strip(headline, desc);
+  } else body = `<div class="ap-media">${im(c.image, 'Görsel seçilmedi')}</div>` + strip(headline, desc);
+  return `<div class="ap"><div class="ap-head"><span class="ap-av" aria-hidden="true">${esc((c.page || '?').trim().charAt(0).toLocaleUpperCase('tr'))}</span><div><b>${esc(c.page)}</b><span>Sponsorlu</span></div></div>${text ? `<p class="ap-text">${text}</p>` : ''}${body}<div class="ap-acts" aria-hidden="true"><span>Beğen</span><span>Yorum yap</span><span>Paylaş</span></div></div>
+    <p class="small muted">${esc(note || 'Yaklaşık görünüm. Yerleşime göre (akış, hikaye, Reels) kırpma ve metin uzunluğu değişir; kesin hali Meta Reklam Yöneticisi\'ndeki önizlemedir.')}</p>`;
+}
+function pubPreviewPaint() {
+  const el = document.getElementById('adprev'), P = S.pub, f = app.querySelector('form.f');
+  if (el && P && P.prev && f) el.innerHTML = pubPreviewHtml(P.prev(), Object.assign({}, P.v, Object.fromEntries(new FormData(f))));
+}
+app.addEventListener('input', (e) => { if (e.target.closest('form.f') && document.getElementById('adprev')) pubPreviewPaint(); });
+app.addEventListener('change', (e) => { if (e.target.closest('form.f') && document.getElementById('adprev')) pubPreviewPaint(); });
+
 async function publishWizard(ms) {
   if (!S.pub) S.pub = { step: 0, max: 0, image: null, v: { objective: 'sales', budget_level: 'adset', daily_budget: 150, advantage: 'on', age_min: 18, age_max: 65, gender: 'all', cta: 'SHOP_NOW', name: S.draft.name || '', aud: S.pubAud || '' } };
   S.pubAud = '';
@@ -223,8 +259,13 @@ async function publishWizard(ms) {
       const r = await api('POST', '/meta/publish', { ...v, ...tgt, source: src, page_id: page.id, pixel_id: v.pixel_id || (as.pixels[0] || {}).id || '', track: v.track !== 'off', catalog_id: cs[0], product_set_id: cs[1], advantage: v.advantage !== 'off', daily_budget: Number(v.daily_budget), image: kind === 'image' ? P.image.data : '', media: kind, cards: kind === 'carousel' ? cards.map((c) => ({ hash: c.hash, headline: c.h, link: c.l })) : [], video: kind === 'video' ? P.video.token : '' });
       S.pub = null; S.draft = {}; S.plat = 'Meta'; toast('"' + r.name + '" Meta\'da kapalı olarak oluşturuldu.'); location.hash = '#/panel/ads';
     }, '"' + v.name + '" · ' + (PUB_GOALS.find((g) => g[0] === v.objective) || [])[1] + ' · günlük ' + tl(Number(v.daily_budget)) + ' · ' + SRC.find((x) => x[0] === src)[1] + (kind && kind !== 'image' ? ' (' + PUB_MEDIA.find((x) => x[0] === kind)[1].toLocaleLowerCase('tr') + ')' : '') + ' · ' + page.name + (page.instagram ? ' ve @' + page.instagram.username : '') + '. Kampanya, reklam seti ve reklam Meta\'da kapalı olarak oluşturulacak; açana kadar harcama olmaz.'); };
-  return head + box({ title: 'Reklam', desc: 'İnsanların göreceği içerik', body: pageSeg + srcSeg + form(F, 'Meta\'ya gönder', send, back).replace(/^<form[^>]*>/, (m0) => m0 + media) +
-    (src === 'catalog' ? '<p class="small muted">Katalog reklamında görseller ve fiyatlar katalogdan gelir. Metinlerde {{product.name}}, {{product.current_price}} (indirim varsa indirimli fiyat), {{product.brand}} gibi alanları kullanabilirsin; Meta her ürün için doldurur.</p>' : src === 'post_fb' ? '<p class="small muted">Facebook gönderisi olduğu gibi reklam olur; metni ve bağlantısı gönderiden gelir.</p>' : '') });
+  // Katalog önizlemesi için panelde bağlı katalogdan birkaç örnek ürün alınır (yoksa boş kartlar gösterilir).
+  if (src === 'catalog' && !P.prevProducts) P.prevProducts = await api('GET', '/catalog/products').then((r) => r.products.filter((x) => x.image).slice(0, 5)).catch(() => []);
+  const selPost = (src === 'post_fb' || src === 'post_ig') ? ((P.posts || {})[pg.id + ':' + src] || []).find((x) => x.id === v.post_id) : null;
+  P.prev = () => ({ src, kind, page: pg.name, image: P.image && P.image.data, cards, video: P.video, post: selPost, products: P.prevProducts || [] });
+  const preview = `<aside class="adprev" aria-label="Reklam önizlemesi"><span class="flabel">Önizleme</span><div id="adprev">${pubPreviewHtml(P.prev(), v)}</div></aside>`;
+  return head + box({ title: 'Reklam', desc: 'İnsanların göreceği içerik', body: '<div class="pubgrid"><div class="pubmain">' + pageSeg + srcSeg + form(F, 'Meta\'ya gönder', send, back).replace(/^<form[^>]*>/, (m0) => m0 + media) +
+    (src === 'catalog' ? '<p class="small muted">Katalog reklamında görseller ve fiyatlar katalogdan gelir. Metinlerde {{product.name}}, {{product.current_price}} (indirim varsa indirimli fiyat), {{product.brand}} gibi alanları kullanabilirsin; Meta her ürün için doldurur.</p>' : src === 'post_fb' ? '<p class="small muted">Facebook gönderisi olduğu gibi reklam olur; metni ve bağlantısı gönderiden gelir.</p>' : '') + '</div>' + preview + '</div>' });
 }
 
 // ---------- Panel ekranları ----------

@@ -1,0 +1,29 @@
+# Gerçek hesapta denenecekler
+
+Kendi test ortamında doğrulanmış ama gerçek Meta hesabında henüz denenmemiş işler. Denendikçe işaretlenir.
+
+## Bekleyenler
+
+- [ ] **Strateji başlatma.** Kurulum denendi (iki "RGS //" kampanyası kapalı kuruldu). Kalan: reklam setinde kitle ve ürün setini kontrol etmek, "Attribution setting" satırında ne yazdığına bakmak, sonra Öneri modunda başlatıp birkaç gün önerileri izlemek. Bütçe günlüktür (200 ₺ = günde 200 ₺).
+- [ ] **Çoklu görsel reklamı.** 3 görselle kapalı kampanya aç, Meta'da önizlemeye bak: kart sırası, kart başlıkları, adresler.
+- [ ] **Video reklamı.** 10-20 MB bir videoyla kapalı kampanya aç: yükleme yüzdesi, "Meta videoyu işliyor", kapak görseli, Meta'daki önizleme.
+- [ ] **Canlı reklam önizlemesi.** Kampanya oluşturmanın 3. adımında sağdaki önizleme yazdıkça güncelleniyor mu; tek görsel, çoklu görsel, video, Facebook gönderisi ve katalogda mantıklı görünüyor mu.
+- [ ] **Kurallar Canlı modda.** Öneri modundaki öneriler mantıklıysa Canlı'ya al, bir kuralın gerçekten uyguladığını gör. Reklam seti seviyesi açıkken de dene.
+- [ ] **Şablon editörü.** Kendi şablonunu yap (rozeti ürün fotoğrafındaki yazıyla çakışmayacak yere al), onunla tasarımlı katalog oluştur.
+- [ ] **Tasarımlı kataloğun günlük yenilenmesi.** Ertesi gün Meta'da fiyat ya da ürün değişikliği yansımış mı.
+
+## Tamamlananlar
+
+- [x] Tarih filtreleri ve eşitleme
+- [x] Facebook gönderisiyle ve tek görselle kampanya oluşturma
+- [x] Panelden silinen kampanyanın Meta'dan da silinmesi
+- [x] Site ziyaretçisi kitlesi ve benzer kitle
+- [x] Optimizasyon (Öneri modu)
+- [x] Katalog bağlama, ürünler, Çok satanlar seti
+- [x] Tasarımlı katalog: Meta görselleri ve ürünleri panelden okudu
+- [x] Katalog kampanyası: tasarımlı görseller ve indirimli fiyat önizlemede doğru
+- [x] Strateji kurulumu: kampanyalar Meta'da kapalı oluştu
+
+## Engelli
+
+- Instagram gönderisini reklam yapma: Meta uygulamasında Instagram izni yok.
