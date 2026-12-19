@@ -29,3 +29,13 @@ Kendi test ortamında doğrulanmış ama gerçek Meta hesabında henüz denenmem
 ## Engelli
 
 - Instagram gönderisini reklam yapma: Meta uygulamasında Instagram izni yok.
+
+## Sonraya bırakılanlar (karar: 19.12.2026)
+
+Önce tüm denemeler Meydan Çorap hesabında bitirilecek. Ardından sırayla:
+
+1. Ürün sahibi kendi adına şirket kurar.
+2. Meta uygulaması o şirketin işletme portföyüne alınır (şu an İ.Meydan Çorap portföyünde).
+3. İşletme doğrulaması (vergi levhası; belgedeki ad Meta'ya girilen yasal adla birebir aynı olmalı).
+4. Uygulama incelemesi: ads_read, ads_management, pages_show_list, pages_read_engagement, business_management, catalog_management ve Marketing API erişim katmanı. Metinler ve ekran kayıtları hazırlanacak.
+5. Bu arada arkadaşlar test kullanıcısı olarak eklenip kendi hesaplarını bağlayabilir (belge gerekmez).
