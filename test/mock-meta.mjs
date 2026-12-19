@@ -115,6 +115,8 @@ export function startMock({ secret = 'sir', port = 0 } = {}) {
     if (p === '/v27.0/act_111/ads') return j({ data: Object.entries(state.ads).map(([id, c]) => ({ id, ...c })) });
     if (p === '/v27.0/act_111/insights') {
       const tr = JSON.parse(g('time_range')); ranges.push(tr);
+      // Erişim günlere bölünmeden, dönem toplamı olarak istenir.
+      if (/(^|,)reach(,|$)/.test(g('fields') || '')) { state.reachCalls = (state.reachCalls || 0) + 1; const k = g('level') + '_id', id = { campaign: 'c1', adset: 's1', ad: 'a1' }[g('level')]; return j({ data: [{ [k]: id, reach: '3100', frequency: '2.258' }, { [k]: 'yok', reach: '5', frequency: '1' }] }); }
       const row = (extra, spend, impr, clicks, more) => ({ ...extra, spend: String(spend), impressions: String(impr), clicks: String(clicks), ...(more || {}) });
       if (g('breakdowns')) {
         const B = {

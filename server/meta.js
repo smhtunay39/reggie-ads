@@ -729,6 +729,21 @@ r.post('/publish', requireOwner, requireWritable, wrap(async (req, res) => {
 }));
 
 // Reklam setleri ya da reklamlar, seçilen aralığın rakamlarıyla.
+// Erişim (tekil kişi) günler arasında toplanamaz; seçilen dönem için Meta'dan toplam olarak istenir ve 10 dakika saklanır.
+const reachCache = new Map();
+r.get('/reach', wrap(async (req, res) => {
+  const bid = req.business.id, c = conn(bid), level = ['adset', 'ad'].includes(req.query.level) ? req.query.level : 'campaign', p = period(req.query);
+  if (!c || !c.account_id) return res.json({ reach: {} });
+  const key = [bid, c.account_id, level, p.from, p.to].join(':'), hit = reachCache.get(key);
+  if (hit && Date.now() - hit.at < 600000) return res.json({ reach: hit.data });
+  const rows = await graphAll('/act_' + c.account_id + '/insights', { level, time_range: JSON.stringify({ since: p.from, until: p.to }), fields: level + '_id,reach,frequency', limit: '500' }, open(c.token_enc));
+  const ids = new Map((level === 'campaign' ? db.prepare("SELECT id, external_id FROM campaigns WHERE business_id = ? AND source = 'meta'").all(bid) : db.prepare('SELECT id, external_id FROM meta_nodes WHERE business_id = ? AND level = ?').all(bid, level)).map((x) => [String(x.external_id), x.id]));
+  const data = {};
+  for (const x of rows) { const id = ids.get(String(x[level + '_id'])); if (id) data[id] = { reach: Number(x.reach) || 0, frequency: Number(x.frequency) || 0 }; }
+  if (reachCache.size > 500) reachCache.clear();
+  reachCache.set(key, { at: Date.now(), data });
+  res.json({ reach: data });
+}));
 r.get('/nodes', (req, res) => {
   const level = req.query.level === 'ad' ? 'ad' : 'adset';
   const p = period(req.query), camp = Number(req.query.campaign) || 0, adset = level === 'ad' ? Number(req.query.adset) || 0 : 0;

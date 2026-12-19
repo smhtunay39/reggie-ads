@@ -86,6 +86,10 @@ try {
   ok('özel tarih aralığı', (await spendOf('from=' + iso(29) + '&to=' + iso(1))) === 100 && (await spendOf('from=' + iso(0) + '&to=' + iso(0))) === 120.5);
   ok('bozuk tarih son 30 güne düşer', (await spendOf("from=2026-13-99&to=x' OR 1=1")) === 220.5 && (await spendOf('from=' + iso(0) + '&to=' + iso(5))) === 220.5);
   ok('rapor ve reklam seti aralığı', (await a('GET', '/reports?range=today')).body.daily.every((d) => d.day === iso(0)) && (await a('GET', '/meta/nodes?level=adset&range=yesterday')).body.nodes.find((x) => x.name === 'Geniş kitle').spend === 0);
+  const rc = (await a('GET', '/meta/reach?range=7')).body.reach, c1id = (await a('GET', '/overview')).body.campaigns.find((q) => q.source === 'meta' && q.spend > 200).id, rs = (await a('GET', '/meta/reach?level=adset&range=7')).body.reach;
+  ok('erişim dönem toplamı olarak gelir', rc[c1id].reach === 3100 && Math.abs(rc[c1id].frequency - 2.258) < 1e-9 && Object.keys(rc).length === 1 && rs[sets.find((q) => q.name === 'Geniş kitle').id].reach === 3100);
+  const rcN = mock.state.reachCalls; await a('GET', '/meta/reach?range=7');
+  ok('erişim önbellekten gelir, başka işletmeye sızmaz', mock.state.reachCalls === rcN && Object.keys((await b('GET', '/meta/reach?range=7')).body.reach).length === 0);
   ok('aralık süzgeci', (await a('GET', '/meta/nodes?level=adset&range=7')).body.nodes.find((x) => x.name === 'Geniş kitle').spend === 120.5);
   ok('kampanyada reklam seti bütçesi', (await a('GET', '/overview')).body.campaigns.find((c) => c.name === 'Form kampanyası').adset_budget === 50 && (await a('GET', '/overview')).body.campaigns.find((c) => c.name === 'Satış kampanyası').daily_budget === 250);
   const bd = (await a('GET', '/meta/breakdowns')).body.breakdowns;

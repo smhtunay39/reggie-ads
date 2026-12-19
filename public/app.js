@@ -320,7 +320,18 @@ const SCREENS = {
     const pct = (a, b) => (b ? '%' + ((a / b) * 100).toFixed(2).replace('.', ',') : '–'), money = (v) => (v ? v.toFixed(2).replace('.', ',') + ' ₺' : '–');
     const actions = (q) => (!canEdit(q) ? tag('Salt okunur', 'info')
       : (q.daily_budget > 0 ? btn('Bütçe', () => budget(q), 'ghost sm') : '') + (q.status === 'draft' || !live(q) || owner ? `<button type="button" class="icon danger" aria-label="${esc(q.name)} sil" ${on(() => remove(q))}>🗑</button>` : ''));
+    // Erişim tekil kişi sayısıdır, günler toplanarak bulunamaz; seçili dönem için Meta'dan ayrıca istenir.
+    const reach = S.plat === 'Meta' && all.some(isMeta) ? (await api('GET', '/meta/reach?level=' + (node ? kind : 'campaign') + '&' + rangeQ()).catch(() => ({ reach: {} }))).reach : {};
+    const rc = (q) => (live(q) && reach[q.id]) || null;
+    // Toplu işlem: seçim yalnızca bu düzey ve süzgeç için geçerlidir.
+    const selKey = [S.plat, lvl, A.camp && A.camp.id, A.adset && A.adset.id].join(':');
+    if (A.selKey !== selKey) { A.selKey = selKey; A.sel = new Set(); }
+    const sel = A.sel, pickable = (q) => canEdit(q);
+    const bulkPaint = () => { const bar = document.getElementById('bulkbar'), all2 = document.getElementById('selall'), boxes = [...document.querySelectorAll('input[data-pick]')];
+      if (bar) { bar.hidden = !sel.size; bar.querySelector('b').textContent = sel.size + ' seçili'; }
+      if (all2) { all2.checked = boxes.length > 0 && boxes.every((x) => x.checked); all2.indeterminate = !all2.checked && boxes.some((x) => x.checked); } };
     const COLS = [
+      { h: 'Seç', pick: 1, cell: (q) => (pickable(q) ? `<input type="checkbox" data-pick="${q.id}" aria-label="${esc(q.name)} seç"${sel.has(q.id) ? ' checked' : ''} ${on((v) => { if (v) sel.add(q.id); else sel.delete(q.id); bulkPaint(); })}>` : '') },
       { h: 'Durum', k: 'status', cell: (q) => `<div class="rowact">${q.status === 'draft' || !canEdit(q) ? '' : toggle(q.status === 'active', q.name + ' açık', flip(q))}${statusTag(q)}</div>`, val: (q) => q.status },
       { h: noun, k: 'name', cell: nameCell, val: (q) => q.name.toLocaleLowerCase('tr') },
       { h: 'Bütçe', r: 1, cell: bud, val: (q) => q.daily_budget || q.adset_budget || 0 },
@@ -328,6 +339,8 @@ const SCREENS = {
       { h: 'Harcanan', k: 'spend', r: 1, cell: (q) => tl(q.spend), val: (q) => q.spend },
       { h: 'Sonuç', r: 1, cell: (q) => (q.conv ? n(q.conv) : '–'), val: (q) => q.conv },
       { h: 'Sonuç başı', r: 1, cell: (q) => (q.conv ? money(q.spend / q.conv) : '–'), val: (q) => (q.conv ? q.spend / q.conv : Infinity) },
+      { h: 'Erişim', r: 1, cell: (q) => (rc(q) ? n(rc(q).reach) : '–'), val: (q) => (rc(q) ? rc(q).reach : 0) },
+      { h: 'Sıklık', r: 1, cell: (q) => (rc(q) && rc(q).frequency ? rc(q).frequency.toFixed(2).replace('.', ',') : '–'), val: (q) => (rc(q) ? rc(q).frequency : 0) },
       { h: 'Gösterim', r: 1, cell: (q) => n(q.impr), val: (q) => q.impr },
       { h: 'Bağlantı tık.', r: 1, cell: (q) => (q.link_clicks ? n(q.link_clicks) : n(q.clicks)), val: (q) => q.link_clicks || q.clicks },
       { h: 'Tıklama oranı', r: 1, cell: (q) => pct(q.clicks, q.impr), val: (q) => (q.impr ? q.clicks / q.impr : 0) },
@@ -337,16 +350,35 @@ const SCREENS = {
     ];
     const [byStatus, stTabs] = statusFilter('Durum', list), needle = A.q.toLocaleLowerCase('tr');
     const found = needle ? byStatus.filter((q) => (q.name + ' ' + (q.campaign || '') + ' ' + (q.adset || '')).toLocaleLowerCase('tr').includes(needle)) : byStatus;
-    const sc = COLS.find((c) => c.h === A.sort || c.k === A.sort) || COLS[4], shown = found.slice().sort((a, b) => { const x = sc.val(a), y = sc.val(b); return (x < y ? -1 : x > y ? 1 : 0) * A.dir; });
+    const sc = COLS.find((c) => c.val && (c.h === A.sort || c.k === A.sort)) || COLS.find((c) => c.k === 'spend'), shown = found.slice().sort((a, b) => { const x = sc.val(a), y = sc.val(b); return (x < y ? -1 : x > y ? 1 : 0) * A.dir; });
     const sortBy = (c) => () => { const key = c.k || c.h; if (A.sort === key) A.dir = -A.dir; else { A.sort = key; A.dir = typeof c.val(list[0] || { name: '', status: '' }) === 'string' ? 1 : -1; } render(); };
-    const grid = shown.length ? `<div class="scroll"><table style="--minw:1280px"><thead><tr>${COLS.map((c) => `<th${c.r ? ' class="right"' : ''}>${c.val ? `<button type="button" class="sortbtn" ${on(sortBy(c))}>${esc(c.h)}${sc === c ? (A.dir < 0 ? ' ↓' : ' ↑') : ''}</button>` : esc(c.h)}</th>`).join('')}</tr></thead><tbody>${shown.map((q) => `<tr>${COLS.map((c) => `<td${c.r ? ' class="right num"' : ''}>${c.cell(q)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`
+    const grid = shown.length ? `<div class="scroll"><table style="--minw:1460px"><thead><tr>${COLS.map((c) => `<th${c.r ? ' class="right"' : ''}>${c.pick ? `<input type="checkbox" id="selall" aria-label="Listedekilerin hepsini seç" ${on((v) => { document.querySelectorAll('input[data-pick]').forEach((x) => { x.checked = v; const id = Number(x.dataset.pick); if (v) sel.add(id); else sel.delete(id); }); bulkPaint(); })}>` : c.val ? `<button type="button" class="sortbtn" ${on(sortBy(c))}>${esc(c.h)}${sc === c ? (A.dir < 0 ? ' ↓' : ' ↑') : ''}</button>` : esc(c.h)}</th>`).join('')}</tr></thead><tbody>${shown.map((q) => `<tr>${COLS.map((c) => `<td${c.r ? ' class="right num"' : ''}>${c.cell(q)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`
       : `<div class="empty">${esc(list.length ? 'Bu süzgeçte kayıt yok.' : node ? 'Bu düzeyde kayıt yok. Entegrasyon ekranından "Şimdi eşitle"ye basmayı dene.' : 'Bu platformda kampanya yok.')}</div>`;
     const crumbs = node && (A.camp || A.adset) ? `<div class="crumbs">${A.camp ? `<span class="pill">Kampanya: ${esc(A.camp.name)}<button type="button" class="icon" aria-label="Kampanya süzgecini kaldır" ${on(() => { A.camp = A.adset = null; render(); })}>✕</button></span>` : ''}${A.adset && kind === 'ad' ? `<span class="pill">Reklam seti: ${esc(A.adset.name)}<button type="button" class="icon" aria-label="Reklam seti süzgecini kaldır" ${on(() => { A.adset = null; render(); })}>✕</button></span>` : ''}</div>` : '';
     const search = `<form class="search" ${on((v) => { A.q = (v.q || '').trim(); render(); })}><input type="search" name="q" aria-label="${esc(noun)} ara" placeholder="${esc(noun)} ara…" value="${esc(A.q)}"><button class="btn sm">Ara</button></form>`;
+    // Listede artık görünmeyen kayıtlar seçimden düşer.
+    for (const id of [...sel]) if (!shown.some((q) => q.id === id && pickable(q))) sel.delete(id);
+    const picked = () => shown.filter((q) => sel.has(q.id));
+    const bulk = (label, verb, pickFn, doFn, warn) => () => {
+      const items = picked().filter(pickFn), skipped = sel.size - items.length;
+      if (!items.length) return toast('Seçilenler arasında ' + verb + ' kayıt yok.', true);
+      const anyLive = items.some(live);
+      modal(label + ': ' + items.length + ' ' + noun.toLocaleLowerCase('tr'), [], label, async () => {
+        let done = 0, firstErr = '';
+        for (const q of items) { try { await doFn(q); done++; sel.delete(q.id); } catch (e) { firstErr = firstErr || q.name + ': ' + e.message; if (/istek sınırı/i.test(e.message)) break; } }
+        sel.clear();
+        toast(done + ' kayıt tamamlandı' + (firstErr ? ', ' + (items.length - done) + ' tamamlanamadı. ' + firstErr : '.'), !!firstErr);
+      }, items.slice(0, 6).map((q) => '"' + q.name + '"').join(', ') + (items.length > 6 ? ' ve ' + (items.length - 6) + ' kayıt daha' : '') + '. ' + (anyLive ? warn : '') + (skipped ? ' Seçili ' + skipped + ' kayıt bu işleme uygun olmadığı için atlanacak.' : ''));
+    };
+    const bulkBar = `<div id="bulkbar" class="bulkbar" role="region" aria-label="Toplu işlem"${sel.size ? '' : ' hidden'}><b>${sel.size} seçili</b>
+      ${btn('Yayına al', bulk('Yayına al', 'yayına alınabilecek', (q) => q.status === 'paused', (q) => api('PATCH', url(q), { status: 'active' }), 'Meta\'da yayına alınacaklar ve harcama başlayabilir.'), 'ghost sm')}
+      ${btn('Durdur', bulk('Durdur', 'durdurulabilecek', (q) => q.status === 'active', (q) => api('PATCH', url(q), { status: 'paused' }), 'Meta\'da durdurulacaklar.'), 'ghost sm')}
+      ${btn('Sil', bulk('Kalıcı olarak sil', 'silinebilecek', (q) => q.status === 'draft' || !live(q) || owner, (q) => api('DELETE', url(q)), 'Meta\'dan içindekilerle birlikte kalıcı olarak silinecekler. Bu işlem geri alınamaz.'), 'ghost sm danger')}
+      ${btn('Seçimi kaldır', () => { sel.clear(); document.querySelectorAll('input[data-pick]').forEach((x) => { x.checked = false; }); bulkPaint(); }, 'ghost sm')}</div>`;
     const sp = sum(shown, 'spend'), rev = sum(shown, 'revenue'), clicks = sum(shown, 'clicks');
     return platSeg + lvlTabs +
       kpis([['Harcanan', tl(sp)], ['Dönüşüm değeri', tl(rev)], ['ROAS', roas(rev, sp)], ['Tıklama', n(clicks)], ['TBM', clicks ? money(sp / clicks) : '–', 'Tıklama başı maliyet']]) +
-      box({ title: node ? lvl : S.plat + ' kampanyaları', desc: rangeLabel() + ' · ' + shown.length + ' kayıt', act: ['Kampanya oluştur', () => newCampaign({ platforms: [S.plat] })], body: `<div class="tools">${search}${stTabs}</div>` + crumbs + grid });
+      box({ title: node ? lvl : S.plat + ' kampanyaları', desc: rangeLabel() + ' · ' + shown.length + ' kayıt', act: ['Kampanya oluştur', () => newCampaign({ platforms: [S.plat] })], body: `<div class="tools">${search}${stTabs}</div>` + crumbs + (shown.some(pickable) ? bulkBar : '') + grid });
   },
 
   async new() {
@@ -800,6 +832,7 @@ async function render() {
 
 // Olaylar tek noktadan dinlenir; her düğme ve form data-on ile kendi işleyicisine bağlanır.
 const run = async (fn, ...a) => { try { await fn(...a); } catch (e) { toast(e.message, true); } };
+document.addEventListener('change', (e) => { const el = e.target.closest('input[type=checkbox][data-on]'); if (el) run(H[el.dataset.on], el.checked, el); });
 document.addEventListener('click', (e) => { const el = e.target.closest('button[data-on]'); if (el) { e.preventDefault(); run(H[el.dataset.on]); } });
 document.addEventListener('submit', async (e) => { const f = e.target.closest('form[data-on]'); if (!f) return; e.preventDefault(); if (f.dataset.busy) return; f.dataset.busy = '1'; const b = f.querySelector('button.primary'); if (b) b.disabled = true; try { await run(H[f.dataset.on], Object.fromEntries(new FormData(f)), f); } finally { delete f.dataset.busy; if (b) b.disabled = false; } });
 document.addEventListener('change', (e) => { const el = e.target.closest('input[type=file][data-on]'); if (el && el.files[0]) run(H[el.dataset.on], el.multiple ? [...el.files] : el.files[0]); });
