@@ -494,6 +494,98 @@ r.get('/posts', wrap(async (req, res) => {
 }));
 
 // Kampanya + reklam seti + reklamı Meta'da kapalı olarak oluşturur. Hem yayınlama ucu hem strateji motoru kullanır.
+// ---------- Reklam medyası: çoklu görsel (dönen kart) ve video ----------
+// Sunucunun önündeki nginx tek istekte en çok 1 MB kabul ettiği için video tarayıcıdan küçük parçalarla gelir,
+// burada diske yazılır, tamamlanınca tek seferde Meta'ya gönderilir ve silinir.
+const fs = require('fs'), path = require('path'), os = require('os');
+const VIDEO = () => (process.env.META_VIDEO_URL || process.env.META_GRAPH_URL || 'https://graph-video.facebook.com').replace(/\/$/, '') + '/' + VERSION();
+const UP_DIR = path.join(path.dirname(process.env.DB_FILE && process.env.DB_FILE !== ':memory:' ? process.env.DB_FILE : path.join(os.tmpdir(), 'reggie-ads', 'x')), 'yukleme');
+const VIDEO_MAX = Math.max(1, Number(process.env.VIDEO_MAX_MB) || 200) * 1024 * 1024, CHUNK = 512 * 1024, CHUNK_MAX = 768 * 1024;
+db.exec(`CREATE TABLE IF NOT EXISTS meta_videos (token TEXT PRIMARY KEY, business_id INTEGER NOT NULL, name TEXT, size INTEGER NOT NULL, got INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL DEFAULT 'receiving', video_id TEXT, thumb TEXT, error TEXT, created_at TEXT NOT NULL)`);
+// Yeniden başlatmada yarım kalan yüklemeler geçersizdir.
+fs.rmSync(UP_DIR, { recursive: true, force: true });
+db.prepare("UPDATE meta_videos SET state = 'error', error = 'Yükleme yarıda kesildi, videoyu yeniden seç.' WHERE state IN ('receiving', 'sending')").run();
+const videoRow = (bid, token) => db.prepare('SELECT * FROM meta_videos WHERE token = ? AND business_id = ?').get(String(token || ''), bid);
+const setVideo = (token, f) => { const k = Object.keys(f); db.prepare(`UPDATE meta_videos SET ${k.map((x) => x + ' = ?').join(', ')} WHERE token = ?`).run(...k.map((x) => f[x]), token); };
+
+async function sendVideo(bid, token) {
+  const row = videoRow(bid, token), c = conn(bid), file = path.join(UP_DIR, token);
+  try {
+    const accessToken = open(c.token_enc), fd = new FormData();
+    fd.set('access_token', accessToken); fd.set('appsecret_proof', crypto.createHmac('sha256', cfg().secret).update(accessToken).digest('hex'));
+    fd.set('name', row.name); fd.set('source', await fs.openAsBlob(file, { type: /\.mov$/i.test(row.name) ? 'video/quicktime' : 'video/mp4' }), row.name);
+    let res;
+    try { res = await fetch(VIDEO() + '/act_' + c.account_id + '/advideos', { method: 'POST', body: fd, signal: AbortSignal.timeout(20 * 60 * 1000) }); } catch { throw new Error('Meta sunucusuna ulaşılamadı.'); }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error || !data.id) throw new Error('Meta hatası: ' + ((data.error && (data.error.error_user_msg || data.error.message)) || res.status));
+    setVideo(token, { state: 'processing', video_id: String(data.id) });
+  } catch (e) { setVideo(token, { state: 'error', error: String(e.message).slice(0, 300) }); }
+  finally { fs.promises.rm(file, { force: true }).catch(() => {}); }
+}
+// Meta videoyu işleyip kapak görseli üretene kadar reklamda kullanılamaz.
+async function videoState(bid, token) {
+  let row = videoRow(bid, token);
+  if (row && (row.state === 'processing' || row.state === 'ready')) {
+    const c = conn(bid);
+    try {
+      const v = await graph('/' + row.video_id, { fields: 'status,picture,thumbnails{uri,is_preferred}' }, open(c.token_enc));
+      const st = (v.status && v.status.video_status) || '', th = (v.thumbnails && v.thumbnails.data) || [], thumb = (th.find((x) => x.is_preferred) || th[0] || {}).uri || v.picture || '';
+      if (st === 'error') setVideo(token, { state: 'error', error: 'Meta videoyu işleyemedi. Dosya biçimini kontrol et (MP4 ya da MOV).' });
+      else if (st === 'ready' && thumb) setVideo(token, { state: 'ready', thumb });
+    } catch (e) { if (row.state !== 'ready') throw e; }
+    row = videoRow(bid, token);
+  }
+  return row;
+}
+const videoOut = (v) => ({ token: v.token, name: v.name, size: v.size, got: v.got, state: v.state, thumb: v.thumb || '', error: v.error || '' });
+
+function mediaGuard(req) {
+  const c = conn(req.business.id);
+  if (!c || !c.account_id) fail(409, 'Önce Meta hesabını bağla.');
+  if (!canPublish(c)) fail(409, NO_PUBLISH);
+  return c;
+}
+r.post('/image', requireOwner, requireWritable, wrap(async (req, res) => {
+  const c = mediaGuard(req), m = /^data:image\/(jpeg|png);base64,([A-Za-z0-9+/=]+)$/.exec(String((req.body || {}).image || '')) || fail(400, 'JPG ya da PNG bir görsel seç.');
+  if (m[2].length > 1300000) fail(400, 'Görsel çok büyük.');
+  const img = await graphPost('/act_' + c.account_id + '/adimages', { bytes: m[2] }, open(c.token_enc));
+  res.json({ hash: (Object.values(img.images || {})[0] || {}).hash || fail(502, 'Meta görseli kabul etmedi.') });
+}));
+r.post('/video', requireOwner, requireWritable, wrap(async (req, res) => {
+  mediaGuard(req);
+  const b = req.body || {}, size = Math.round(Number(b.size)), name = str(b.name, 120) || 'video.mp4', bid = req.business.id;
+  if (!/\.(mp4|mov)$/i.test(name)) fail(400, 'MP4 ya da MOV bir video seç.');
+  if (!(size > 0) || size > VIDEO_MAX) fail(400, 'Video en çok ' + Math.round(VIDEO_MAX / 1048576) + ' MB olabilir.');
+  // Aynı anda tek yükleme: önceki yarım kalanlar bırakılır.
+  for (const old of db.prepare("SELECT token FROM meta_videos WHERE business_id = ? AND state = 'receiving'").all(bid)) { fs.rmSync(path.join(UP_DIR, old.token), { force: true }); setVideo(old.token, { state: 'error', error: 'Yerine yeni video seçildi.' }); }
+  const token = randomToken();
+  fs.mkdirSync(UP_DIR, { recursive: true }); fs.writeFileSync(path.join(UP_DIR, token), '');
+  db.prepare('INSERT INTO meta_videos (token, business_id, name, size, created_at) VALUES (?, ?, ?, ?, ?)').run(token, bid, name, size, now());
+  res.json({ token, chunk: CHUNK });
+}));
+r.post('/video/:token/chunk', requireOwner, requireWritable, wrap(async (req, res) => {
+  const v = videoRow(req.business.id, req.params.token) || fail(404, 'Yükleme bulunamadı.'), buf = req.body;
+  if (v.state !== 'receiving') fail(409, 'Bu yükleme kapanmış, videoyu yeniden seç.');
+  if (!Buffer.isBuffer(buf) || !buf.length || buf.length > CHUNK_MAX || v.got + buf.length > v.size) fail(400, 'Geçersiz parça.');
+  // Parçalar sırayla gelmeli; tekrar gönderilen parça yok sayılır.
+  if (Number(req.query.offset) !== v.got) return res.status(409).json({ error: 'Parça sırası bozuldu.', got: v.got });
+  await fs.promises.appendFile(path.join(UP_DIR, v.token), buf);
+  setVideo(v.token, { got: v.got + buf.length });
+  res.json({ got: v.got + buf.length });
+}));
+r.post('/video/:token/finish', requireOwner, requireWritable, wrap(async (req, res) => {
+  const v = videoRow(req.business.id, req.params.token) || fail(404, 'Yükleme bulunamadı.');
+  if (v.state !== 'receiving' || v.got !== v.size) fail(400, 'Video tam yüklenmedi, yeniden dene.');
+  mediaGuard(req);
+  setVideo(v.token, { state: 'sending' });
+  sendVideo(req.business.id, v.token); // Meta'ya gönderim arka planda sürer; durum aşağıdaki uçtan izlenir.
+  res.json({ ok: true });
+}));
+r.get('/video/:token', wrap(async (req, res) => {
+  res.json(videoOut(await videoState(req.business.id, req.params.token) || fail(404, 'Video bulunamadı.')));
+}));
+
 async function publish(bid, userId, b) {
   const c = conn(bid);
   if (!c || !c.account_id) fail(409, 'Önce Meta hesabını bağla.');
@@ -523,8 +615,24 @@ async function publish(bid, userId, b) {
     try { link = new URL(str(b.link, 500)); } catch { fail(400, 'Geçerli bir site adresi yaz (https:// ile).'); }
     if (!['http:', 'https:'].includes(link.protocol)) fail(400, 'Site adresi http ya da https ile başlamalı.');
   }
-  let m = null;
-  if (source === 'upload') {
+  // Manuel yüklemede üç biçim: tek görsel, çoklu görsel (dönen kart) ya da video.
+  const media = source === 'upload' ? (['carousel', 'video'].includes(b.media) ? b.media : 'image') : '';
+  let m = null, cards = [], video = null;
+  if (media === 'carousel') {
+    cards = (Array.isArray(b.cards) ? b.cards : []).map((x) => {
+      if (!x || !/^[A-Za-z0-9]{2,64}$/.test(String(x.hash))) fail(400, 'Görsellerden biri yüklenmemiş, yeniden seç.');
+      let to = link;
+      if (x.link) { try { to = new URL(str(x.link, 500)); } catch { fail(400, 'Kart adreslerinden biri geçersiz.'); } if (!['http:', 'https:'].includes(to.protocol)) fail(400, 'Kart adresi http ya da https ile başlamalı.'); }
+      return { hash: String(x.hash), name: str(x.headline, 100) || headline, link: to.href };
+    });
+    if (cards.length < 2 || cards.length > 10) fail(400, 'Çoklu görsel reklamı için 2 ile 10 arasında görsel seç.');
+  }
+  if (media === 'video') {
+    video = await videoState(bid, b.video) || fail(400, 'Reklam videosunu seç.');
+    if (video.state === 'error') fail(400, video.error || 'Video yüklenemedi, yeniden seç.');
+    if (video.state !== 'ready') fail(409, 'Meta videoyu hâlâ işliyor. Biraz bekleyip yeniden dene.');
+  }
+  if (media === 'image') {
     m = /^data:image\/(jpeg|png);base64,([A-Za-z0-9+/=]+)$/.exec(String(b.image || '')) || fail(400, 'Reklam görseli seç (JPG ya da PNG).');
     if (m[2].length > 1300000) fail(400, 'Görsel çok büyük.');
   }
@@ -568,7 +676,17 @@ async function publish(bid, userId, b) {
     if (end) set.end_time = end;
     adsetId = (await post(acct + '/adsets', set)).id;
     let creative;
-    if (source === 'upload') {
+    if (media === 'carousel') {
+      const story = { page_id: page.id, link_data: { link: link.href, message: text, multi_share_optimized: false, multi_share_end_card: false, call_to_action: { type: cta, value: { link: link.href } },
+        child_attachments: cards.map((x) => Object.assign({ link: x.link, image_hash: x.hash, name: x.name, call_to_action: { type: cta, value: { link: x.link } } }, description ? { description } : {})) } };
+      if (useIg) story.instagram_user_id = page.instagram.id;
+      creative = { object_story_spec: JSON.stringify(story) };
+    } else if (media === 'video') {
+      const story = { page_id: page.id, video_data: { video_id: video.video_id, image_url: video.thumb, message: text, title: headline, call_to_action: { type: cta, value: { link: link.href } } } };
+      if (description) story.video_data.link_description = description;
+      if (useIg) story.instagram_user_id = page.instagram.id;
+      creative = { object_story_spec: JSON.stringify(story) };
+    } else if (source === 'upload') {
       step = 'Görsel';
       const img = await post(acct + '/adimages', { bytes: m[2] });
       const hash = (Object.values(img.images || {})[0] || {}).hash || fail(502, 'Meta görseli kabul etmedi.');

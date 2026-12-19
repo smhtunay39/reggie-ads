@@ -21,6 +21,16 @@ export function startMock({ secret = 'sir', port = 0 } = {}) {
     const form = new URLSearchParams(raw), g = (k) => (form.has(k) ? form.get(k) : u.searchParams.get(k));
     const j = (o, c = 200) => { s.statusCode = c; s.setHeader('content-type', 'application/json'); s.end(JSON.stringify(o)); };
     const base = 'http://127.0.0.1:' + srv.address().port;
+    // Reklam videosu: çok parçalı gövdeyle gelir; ilk durum sorgusunda işleniyor, sonrakinde hazır döner.
+    state.videos = state.videos || {};
+    if (q.method === 'POST' && p === '/v27.0/act_111/advideos') {
+      if (state.failAt === 'advideos') return j({ error: { message: 'Bad video', error_user_msg: 'Video kabul edilmedi.', code: 100 } }, 400);
+      const id = 'v' + (Object.keys(state.videos).length + 1);
+      state.videos[id] = { bytes: Buffer.byteLength(raw, 'latin1'), multipart: /multipart\/form-data/.test(q.headers['content-type'] || ''), named: /name="source"; filename="[^"]+\.(mp4|mov)"/i.test(raw), polls: 0 };
+      return j({ id });
+    }
+    const vid = /^\/v27\.0\/(v\d+)$/.exec(p);
+    if (vid && state.videos[vid[1]]) { const v = state.videos[vid[1]]; v.polls++; return j(v.polls < 3 ? { id: vid[1], status: { video_status: 'processing' } } : { id: vid[1], status: { video_status: 'ready' }, picture: base + '/kapak.jpg', thumbnails: { data: [{ uri: base + '/t1.jpg', is_preferred: false }, { uri: base + '/t2.jpg', is_preferred: true }] } }); }
     // Giriş penceresi: kullanıcı izin vermiş gibi hemen geri yönlendirir.
     if (p === '/v27.0/dialog/oauth') { s.statusCode = 302; s.setHeader('location', g('redirect_uri') + '?code=iyi-kod&state=' + encodeURIComponent(g('state'))); return s.end(); }
     if (p === '/v27.0/oauth/access_token') {

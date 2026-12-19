@@ -81,7 +81,47 @@ const newCampaign = (draft) => { S.draft = draft || {}; go('#/panel/new'); };
 const PUB_STEPS = ['Kampanya', 'Reklam seti', 'Reklam'];
 const PUB_GOALS = [['sales', 'Satış'], ['traffic', 'Trafik'], ['awareness', 'Bilinirlik']];
 const PUB_CTAS = { SHOP_NOW: 'Alışveriş yap', LEARN_MORE: 'Daha fazla bilgi', ORDER_NOW: 'Sipariş ver', GET_OFFER: 'Teklifi al', SIGN_UP: 'Kaydol', CONTACT_US: 'Bize ulaşın' };
-const pubGrab = () => { const f = app.querySelector('form.f'); if (f) Object.assign(S.pub.v, Object.fromEntries(new FormData(f))); delete S.pub.v.file; };
+const pubGrab = () => { const f = app.querySelector('form.f'); if (f) Object.assign(S.pub.v, Object.fromEntries(new FormData(f))); delete S.pub.v.file; pubCards(); };
+// Çoklu görselde her kartın başlığı ve adresi form alanlarından kartın kendisine taşınır.
+const pubCards = () => { const P = S.pub; if (!P) return; (P.cards || []).forEach((c, i) => { for (const k of ['h', 'l']) { const key = 'card_' + k + '_' + i; if (key in P.v) c[k] = String(P.v[key]).trim(); } }); for (const k of Object.keys(P.v)) if (/^card_[hl]_\d+$/.test(k)) delete P.v[k]; };
+const PUB_MEDIA = [['image', 'Tek görsel'], ['carousel', 'Çoklu görsel'], ['video', 'Video']];
+const mb = (b) => (b / 1048576).toFixed(b < 10485760 ? 1 : 0).replace('.', ',') + ' MB';
+const pubVideoHtml = (V) => (!V ? '' : V.state === 'error' ? `<span class="small bad">${esc(V.error || 'Video yüklenemedi.')}</span>`
+  : V.state === 'ready' ? `${V.thumb ? `<img class="pubprev" alt="Videonun kapak görseli" referrerpolicy="no-referrer" src="${esc(V.thumb)}">` : ''}<span class="small muted">▶ ${esc(V.name)} · ${mb(V.size)} · Meta'da hazır</span>`
+  : `<div class="vidbar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${V.pct}"><i style="width:${V.pct}%"></i></div><span class="small muted">${esc(V.name)} · ${esc(V.state === 'receiving' ? 'Yükleniyor %' + V.pct : V.state === 'sending' ? 'Meta\'ya gönderiliyor…' : 'Meta videoyu işliyor, bu bir iki dakika sürebilir…')}</span>`);
+// Video 512 KB'lık parçalarla sunucuya, oradan Meta'ya gider; ekran yeniden çizilmeden yalnızca durum kutusu güncellenir.
+async function pubVideo(P, file) {
+  if (!file || !/\.(mp4|mov)$/i.test(file.name)) throw new Error('MP4 ya da MOV bir video seç.');
+  if (file.size > 200 * 1048576) throw new Error('Video en çok 200 MB olabilir.');
+  const V = P.video = { name: file.name, size: file.size, state: 'receiving', pct: 0 }, alive = () => S.pub === P && P.video === V;
+  const paint = () => { const el = document.getElementById('vidbox'); if (el && alive()) el.innerHTML = pubVideoHtml(V); };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  paint();
+  try {
+    const st = await api('POST', '/meta/video', { name: file.name, size: file.size });
+    V.token = st.token;
+    let off = 0, tries = 0;
+    while (off < file.size) {
+      if (!alive()) return;
+      let res, data = {};
+      try { res = await fetch('/api/meta/video/' + st.token + '/chunk?offset=' + off, { method: 'POST', headers: { 'content-type': 'application/octet-stream', 'x-requested-with': 'panel' }, body: file.slice(off, off + st.chunk) }); data = await res.json().catch(() => ({})); } catch { res = null; }
+      if (res && res.ok) { off = data.got; tries = 0; V.pct = Math.round((off / file.size) * 100); paint(); }
+      else if (res && res.status === 409 && typeof data.got === 'number') off = data.got; // yarıda kalan parça: sunucunun bildiği yerden sürer
+      else if (res && res.status !== 409 && res.status < 500 && res.status !== 429) throw new Error(data.error || 'Video yüklenemedi.');
+      else { if (++tries > 4) throw new Error((data && data.error) || 'Bağlantı koptu, videoyu yeniden seç.'); await sleep(1500 * tries); }
+    }
+    await api('POST', '/meta/video/' + st.token + '/finish');
+    V.state = 'sending'; paint();
+    for (let i = 0; i < 300 && alive(); i++) {
+      await sleep(i < 10 ? 2000 : 4000);
+      const r = await api('GET', '/meta/video/' + st.token).catch(() => null);
+      if (!r) continue;
+      if (r.state !== V.state || r.thumb !== V.thumb) { Object.assign(V, { state: r.state, thumb: r.thumb, error: r.error }); paint(); }
+      if (r.state === 'ready' || r.state === 'error') return;
+    }
+    if (alive() && V.state !== 'ready') { Object.assign(V, { state: 'error', error: 'Meta videoyu işlemeyi bitirmedi. Biraz sonra yeniden dene.' }); paint(); }
+  } catch (e) { Object.assign(V, { state: 'error', error: e.message }); paint(); }
+}
 // Seçilen görsel tarayıcıda küçültülür: en uzun kenar 1440 piksel, yaklaşık 500 KB altı JPEG.
 function pubImage(file) {
   return new Promise((ok, no) => {
@@ -114,7 +154,7 @@ async function publishWizard(ms) {
     { name: 'objective', label: 'Kampanya amacı', type: 'radio', value: v.objective, opts: PUB_GOALS },
     { name: 'budget_level', label: 'Bütçe nerede yönetilsin?', type: 'radio', value: v.budget_level, opts: [['adset', 'Reklam setinde'], ['campaign', 'Kampanyada (Meta setler arasında dağıtır)']] },
     { name: 'daily_budget', label: 'Günlük bütçe (₺)', type: 'number', value: v.daily_budget },
-  ], 'İlerle', next(() => (!(Number(v.daily_budget) >= 1) ? 'Günlük bütçeyi yaz.' : ''))) + '<p class="small muted">Etkileşim, potansiyel müşteri formu, uygulama ve katalog kampanyaları sonraki aşamada eklenecek.</p>' });
+  ], 'İlerle', next(() => (!(Number(v.daily_budget) >= 1) ? 'Günlük bütçeyi yaz.' : ''))) + '<p class="small muted">Etkileşim, potansiyel müşteri formu ve uygulama kampanyaları sonraki aşamada eklenecek.</p>' });
   if (P.step === 1) {
     const sales = v.objective === 'sales';
     if (sales && !as.pixels.length) return head + box({ title: 'Reklam seti', body: note('Bu reklam hesabında piksel bulunamadı. Satış kampanyası için piksel şart; Trafik ya da Bilinirlik amacını seçebilirsin.', 'warn', 'Amaca dön', goStep(0)) });
@@ -140,7 +180,17 @@ async function publishWizard(ms) {
   // Sayfa seçimi gönderi listesini ve Instagram seçeneğini değiştirdiği için form dışında, anında uygulanır.
   const pageSeg = `<div class="field"><span class="flabel">Hangi sayfa adına yayınlansın?</span><div class="choices">${as.pages.map((x) => `<button type="button" class="btn ghost sm${x.id === pg.id ? ' on' : ''}" aria-pressed="${x.id === pg.id}" ${on(() => { pubGrab(); v.page_id = x.id; v.post_id = ''; render(); })}>${esc(x.name + (x.instagram ? ' · @' + x.instagram.username : ' · Instagram bağlı değil'))}</button>`).join('')}</div></div>`;
   let media = '';
-  if (src === 'upload') media = `<div class="field"><label for="pubfile">Reklam görseli (JPG ya da PNG, en az 600 × 600)</label><input id="pubfile" type="file" name="file" accept="image/jpeg,image/png" ${on(async (file) => { pubGrab(); P.image = await pubImage(file); render(); })}>${P.image ? `<img class="pubprev" alt="Seçilen reklam görseli" src="${esc(P.image.data)}"><span class="small muted">${esc(P.image.name)} · ${P.image.w} × ${P.image.h}</span>` : ''}</div>`;
+  const kind = src === 'upload' ? (PUB_MEDIA.some((x) => x[0] === P.media) ? P.media : 'image') : '', cards = P.cards || (P.cards = []);
+  const kindSeg = `<div class="field"><span class="flabel">Biçim</span>${seg('Biçim', PUB_MEDIA.map((x) => x[1]), (PUB_MEDIA.find((x) => x[0] === kind) || PUB_MEDIA[0])[1], (o) => { pubGrab(); P.media = PUB_MEDIA.find((x) => x[1] === o)[0]; render(); })}</div>`;
+  if (kind === 'carousel') media = kindSeg + `<div class="field"><label for="pubfiles">Görseller (2 ile 10 arası, JPG ya da PNG, en az 600 × 600)</label><input id="pubfiles" type="file" name="file" multiple accept="image/jpeg,image/png" ${on(async (files) => {
+      pubGrab(); const room = 10 - cards.length, list = [].concat(files).slice(0, Math.max(0, room)); let bad = '';
+      if (!list.length) return toast('En çok 10 görsel eklenebilir.', true);
+      toast(list.length + ' görsel Meta\'ya yükleniyor…');
+      for (const f of list) { try { const im = await pubImage(f), up = await api('POST', '/meta/image', { image: im.data }); cards.push({ hash: up.hash, data: im.data, name: im.name, h: '', l: '' }); } catch (e) { bad = f.name + ': ' + e.message; } }
+      pubGrab(); await render(); toast(bad || cards.length + ' görsel hazır.', !!bad);
+    })}><span class="small muted">Kartlar bu sırayla gösterilir. Başlığı ya da adresi boş bırakılan kart, aşağıdaki genel başlığı ve adresi kullanır.</span>${cards.length ? `<div class="cards-up">${cards.map((c, i) => `<div class="cardup"><img alt="${esc(c.name)}" src="${esc(c.data)}"><input type="text" name="card_h_${i}" aria-label="${i + 1}. kartın başlığı" placeholder="${i + 1}. kart başlığı" maxlength="100" value="${esc(c.h || '')}"><input name="card_l_${i}" type="url" aria-label="${i + 1}. kartın adresi" placeholder="Adres (isteğe bağlı)" value="${esc(c.l || '')}"><div class="rowact">${i ? `<button type="button" class="icon" aria-label="${i + 1}. kartı öne al" ${on(() => { pubGrab(); cards.splice(i - 1, 0, cards.splice(i, 1)[0]); render(); })}>←</button>` : ''}<button type="button" class="icon danger" aria-label="${i + 1}. kartı kaldır" ${on(() => { pubGrab(); cards.splice(i, 1); render(); })}>🗑</button></div></div>`).join('')}</div>` : ''}</div>`;
+  else if (kind === 'video') media = kindSeg + `<div class="field"><label for="pubvideo">Reklam videosu (MP4 ya da MOV, en çok 200 MB)</label><input id="pubvideo" type="file" name="file" accept="video/mp4,video/quicktime,.mp4,.mov" ${on((file) => pubVideo(P, file))}><div id="vidbox" class="vidbox" aria-live="polite">${pubVideoHtml(P.video)}</div><span class="small muted">Video önce panele, oradan Meta'ya yüklenir. Meta işlemeyi bitirince kapak görseli burada görünür; o zamana kadar metinleri doldurabilirsin.</span></div>`;
+  else if (src === 'upload') media = kindSeg + `<div class="field"><label for="pubfile">Reklam görseli (JPG ya da PNG, en az 600 × 600)</label><input id="pubfile" type="file" name="file" accept="image/jpeg,image/png" ${on(async (file) => { pubGrab(); P.image = await pubImage(file); render(); })}>${P.image ? `<img class="pubprev" alt="Seçilen reklam görseli" src="${esc(P.image.data)}"><span class="small muted">${esc(P.image.name)} · ${P.image.w} × ${P.image.h}</span>` : ''}</div>`;
   else if (src === 'post_fb' || src === 'post_ig') {
     const key = pg.id + ':' + src; P.posts = P.posts || {};
     let posts = P.posts[key], err = '';
@@ -161,16 +211,19 @@ async function publishWizard(ms) {
       { name: 'cta', label: 'Düğme yazısı', type: 'radio', value: v.cta, opts: as.ctas.map((k) => [k, PUB_CTAS[k] || k]) },
     ]);
   const send = (vals) => { Object.assign(v, vals); delete v.file;
-    if (src === 'upload' && !P.image) return toast('Reklam görseli seç.', true);
+    pubCards();
+    if (kind === 'image' && !P.image) return toast('Reklam görseli seç.', true);
+    if (kind === 'carousel' && cards.length < 2) return toast('Çoklu görsel için en az 2 görsel ekle.', true);
+    if (kind === 'video' && !(P.video && P.video.state === 'ready')) return toast(P.video && P.video.state !== 'error' ? 'Video henüz hazır değil, Meta işlemeyi bitirince gönderebilirsin.' : 'Reklam videosunu seç.', true);
     if ((src === 'post_fb' || src === 'post_ig') && !v.post_id) return toast('Reklam yapılacak gönderiyi seç.', true);
     const page = pg, cs = String(v.catset || (catOpts[0] || [''])[0]).split(':');
     modal('Meta\'ya gönder', [], 'Kapalı olarak oluştur', async () => {
       const pre = String(v.aud || '').startsWith('p:') ? au.presets.find((x) => 'p:' + x.id === v.aud) : null, one = String(v.aud || '').startsWith('c:') ? [v.aud.slice(2)] : [];
       const tgt = pre ? { age_min: pre.age_min, age_max: pre.age_max, gender: pre.gender, interests: pre.interests, include_audiences: pre.include.map((x) => x.id), exclude_audiences: pre.exclude.map((x) => x.id) } : { age_min: Number(v.age_min), age_max: Number(v.age_max), include_audiences: one };
-      const r = await api('POST', '/meta/publish', { ...v, ...tgt, source: src, page_id: page.id, pixel_id: v.pixel_id || (as.pixels[0] || {}).id || '', track: v.track !== 'off', catalog_id: cs[0], product_set_id: cs[1], advantage: v.advantage !== 'off', daily_budget: Number(v.daily_budget), image: src === 'upload' ? P.image.data : '' });
+      const r = await api('POST', '/meta/publish', { ...v, ...tgt, source: src, page_id: page.id, pixel_id: v.pixel_id || (as.pixels[0] || {}).id || '', track: v.track !== 'off', catalog_id: cs[0], product_set_id: cs[1], advantage: v.advantage !== 'off', daily_budget: Number(v.daily_budget), image: kind === 'image' ? P.image.data : '', media: kind, cards: kind === 'carousel' ? cards.map((c) => ({ hash: c.hash, headline: c.h, link: c.l })) : [], video: kind === 'video' ? P.video.token : '' });
       S.pub = null; S.draft = {}; S.plat = 'Meta'; toast('"' + r.name + '" Meta\'da kapalı olarak oluşturuldu.'); location.hash = '#/panel/ads';
-    }, '"' + v.name + '" · ' + (PUB_GOALS.find((g) => g[0] === v.objective) || [])[1] + ' · günlük ' + tl(Number(v.daily_budget)) + ' · ' + SRC.find((x) => x[0] === src)[1] + ' · ' + page.name + (page.instagram ? ' ve @' + page.instagram.username : '') + '. Kampanya, reklam seti ve reklam Meta\'da kapalı olarak oluşturulacak; açana kadar harcama olmaz.'); };
-  return head + box({ title: 'Reklam', desc: 'İnsanların göreceği içerik', body: pageSeg + srcSeg + form(F, 'Meta\'ya gönder', send, media + back) +
+    }, '"' + v.name + '" · ' + (PUB_GOALS.find((g) => g[0] === v.objective) || [])[1] + ' · günlük ' + tl(Number(v.daily_budget)) + ' · ' + SRC.find((x) => x[0] === src)[1] + (kind && kind !== 'image' ? ' (' + PUB_MEDIA.find((x) => x[0] === kind)[1].toLocaleLowerCase('tr') + ')' : '') + ' · ' + page.name + (page.instagram ? ' ve @' + page.instagram.username : '') + '. Kampanya, reklam seti ve reklam Meta\'da kapalı olarak oluşturulacak; açana kadar harcama olmaz.'); };
+  return head + box({ title: 'Reklam', desc: 'İnsanların göreceği içerik', body: pageSeg + srcSeg + form(F, 'Meta\'ya gönder', send, back).replace(/^<form[^>]*>/, (m0) => m0 + media) +
     (src === 'catalog' ? '<p class="small muted">Katalog reklamında görseller ve fiyatlar katalogdan gelir. Metinlerde {{product.name}}, {{product.current_price}} (indirim varsa indirimli fiyat), {{product.brand}} gibi alanları kullanabilirsin; Meta her ürün için doldurur.</p>' : src === 'post_fb' ? '<p class="small muted">Facebook gönderisi olduğu gibi reklam olur; metni ve bağlantısı gönderiden gelir.</p>' : '') });
 }
 
@@ -708,6 +761,6 @@ async function render() {
 const run = async (fn, ...a) => { try { await fn(...a); } catch (e) { toast(e.message, true); } };
 document.addEventListener('click', (e) => { const el = e.target.closest('button[data-on]'); if (el) { e.preventDefault(); run(H[el.dataset.on]); } });
 document.addEventListener('submit', async (e) => { const f = e.target.closest('form[data-on]'); if (!f) return; e.preventDefault(); if (f.dataset.busy) return; f.dataset.busy = '1'; const b = f.querySelector('button.primary'); if (b) b.disabled = true; try { await run(H[f.dataset.on], Object.fromEntries(new FormData(f)), f); } finally { delete f.dataset.busy; if (b) b.disabled = false; } });
-document.addEventListener('change', (e) => { const el = e.target.closest('input[type=file][data-on]'); if (el && el.files[0]) run(H[el.dataset.on], el.files[0]); });
+document.addEventListener('change', (e) => { const el = e.target.closest('input[type=file][data-on]'); if (el && el.files[0]) run(H[el.dataset.on], el.multiple ? [...el.files] : el.files[0]); });
 window.addEventListener('hashchange', render);
 render();

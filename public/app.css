@@ -221,3 +221,15 @@ input[type=file] { font: inherit; padding: 10px 0; }
 .ed-prev[hidden] { display: none; }
 .ed-prev img { width: 100%; max-width: 520px; border-radius: 6px; }
 @media (max-width: 1180px) { .ed-main { grid-template-columns: 1fr; } }
+
+/* Kampanya sihirbazı: çoklu görsel kartları ve video yükleme durumu */
+.cards-up { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; margin-top: 10px; }
+.cardup { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 2px solid var(--line); border-radius: 20px; background: #fff; }
+.cardup img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 14px; }
+.cardup input { min-width: 0; padding: 8px 10px; font-size: 13px; border-radius: 12px; }
+.cardup .rowact { justify-content: flex-end; }
+.vidbox { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.vidbox:empty { display: none; }
+.vidbar { height: 10px; border-radius: 99px; background: var(--soft); overflow: hidden; max-width: 420px; }
+.vidbar i { display: block; height: 100%; background: var(--violet); border-radius: 99px; transition: width .2s; }
+.small.bad { color: var(--bad-fg); font-weight: 600; }

@@ -334,6 +334,39 @@ try {
   const kat = await a('POST', '/meta/publish', { ...pub, name: 'Katalog satışı', source: 'catalog', catalog_id: 'k1', product_set_id: 'ps2', image: '', headline: '' });
   const kc = mock.created.find((x) => x.kind === 'campaigns').body, ks = mock.created.find((x) => x.kind === 'adsets').body, ktpl = JSON.parse(lastCr().object_story_spec).template_data;
   ok('katalog reklamı', kat.status === 200 && JSON.parse(kc.promoted_object).product_catalog_id === 'k1' && JSON.parse(ks.promoted_object).product_set_id === 'ps2' && lastCr().product_set_id === 'ps2' && ktpl.name === '{{product.name}}' && ktpl.description === '{{product.current_price}}');
+  // --- Manuel yükleme: çoklu görsel (dönen kart) ve video ---
+  const ih1 = await a('POST', '/meta/image', { image: img }), ih2 = await a('POST', '/meta/image', { image: img });
+  ok('görsel ayrı yüklenir', ih1.status === 200 && /^h/.test(ih1.body.hash) && ih2.body.hash !== ih1.body.hash && (await a('POST', '/meta/image', { image: 'data:text/html;base64,AAAA' })).status === 400 && (await b('POST', '/meta/image', { image: img })).status === 409);
+  mock.created.length = 0;
+  const crs = await a('POST', '/meta/publish', { ...pub, name: 'Dönen kart', image: '', media: 'carousel', cards: [{ hash: ih1.body.hash, headline: 'Birinci' }, { hash: ih2.body.hash, link: 'https://ornek.com/iki' }] });
+  const carLd = JSON.parse(lastCr().object_story_spec).link_data;
+  ok('çoklu görsel reklamı', crs.status === 200 && carLd.child_attachments.length === 2 && carLd.child_attachments[0].name === 'Birinci' && carLd.child_attachments[1].name === 'Çoraplar' && carLd.child_attachments[1].link === 'https://ornek.com/iki' && carLd.child_attachments[0].link === 'https://ornek.com/urun' && !mock.created.some((q) => q.kind === 'adimages'));
+  ok('çoklu görsel doğrulaması', (await a('POST', '/meta/publish', { ...pub, media: 'carousel', cards: [{ hash: ih1.body.hash }] })).status === 400 && (await a('POST', '/meta/publish', { ...pub, media: 'carousel', cards: [{ hash: ih1.body.hash }, { hash: '../x' }] })).status === 400
+    && (await a('POST', '/meta/publish', { ...pub, media: 'carousel', cards: [{ hash: ih1.body.hash }, { hash: ih2.body.hash, link: 'javascript:alert(1)' }] })).status === 400);
+  const rawChunk = (cl, vtok, off, buf) => fetch(base + '/api/meta/video/' + vtok + '/chunk?offset=' + off, { method: 'POST', headers: { 'content-type': 'application/octet-stream', 'x-requested-with': 'panel', cookie: cl.cookie() }, body: buf }).then(async (r) => ({ status: r.status, body: await r.json() }));
+  const vclip = Buffer.alloc(700000, 7);
+  ok('video doğrulaması', (await a('POST', '/meta/video', { name: 'film.exe', size: 10 })).status === 400 && (await a('POST', '/meta/video', { name: 'film.mp4', size: 999999999999 })).status === 400 && (await b('POST', '/meta/video', { name: 'film.mp4', size: 10 })).status === 409);
+  const vst0 = await a('POST', '/meta/video', { name: 'tanıtım.mp4', size: vclip.length }), vtok = vst0.body.token;
+  ok('video yüklemesi başlar', vst0.status === 200 && vtok.length > 20 && vst0.body.chunk === 524288);
+  const ch1 = await rawChunk(a, vtok, 0, vclip.subarray(0, 524288));
+  ok('parça sırası korunur', ch1.status === 200 && ch1.body.got === 524288 && (await rawChunk(a, vtok, 0, vclip.subarray(0, 100))).status === 409 && (await rawChunk(b, vtok, 524288, vclip.subarray(524288))).status !== 200 && (await a('POST', '/meta/video/' + vtok + '/finish')).status === 400);
+  ok('fazla bayt reddedilir', (await rawChunk(a, vtok, 524288, Buffer.alloc(300000))).status === 400);
+  ok('video tamamlanır', (await rawChunk(a, vtok, 524288, vclip.subarray(524288))).body.got === vclip.length && (await a('POST', '/meta/video/' + vtok + '/finish')).status === 200);
+  let vst; for (let i = 0; i < 50; i++) { vst = (await a('GET', '/meta/video/' + vtok)).body; if (vst.state !== 'sending') break; await new Promise((r) => setTimeout(r, 40)); }
+  const vsent = Object.values(mock.state.videos)[0];
+  ok('video Meta\'ya gönderilir', vst.state === 'processing' && vsent.multipart && vsent.named && vsent.bytes > vclip.length && (await b('GET', '/meta/video/' + vtok)).status === 404);
+  ok('işlenmeden reklam olmaz', (await a('POST', '/meta/publish', { ...pub, name: 'Erken', image: '', media: 'video', video: vtok })).status === 409);
+  const vReady = (await a('GET', '/meta/video/' + vtok)).body;
+  ok('video hazır olur', vReady.state === 'ready' && /t2\.jpg$/.test(vReady.thumb));
+  mock.created.length = 0;
+  const vpub = await a('POST', '/meta/publish', { ...pub, name: 'Videolu', image: '', media: 'video', video: vtok, description: 'Açıklama' }), vdat = JSON.parse(lastCr().object_story_spec).video_data;
+  ok('video reklamı', vpub.status === 200 && vdat.video_id === 'v1' && /t2\.jpg$/.test(vdat.image_url) && vdat.title === 'Çoraplar' && vdat.message === 'Yeni sezon' && vdat.call_to_action.value.link === 'https://ornek.com/urun' && vdat.link_description === 'Açıklama' && !mock.created.some((q) => q.kind === 'adimages'));
+  ok('video seçilmeden reklam olmaz', (await a('POST', '/meta/publish', { ...pub, image: '', media: 'video', video: 'yok' })).status === 400 && (await a('POST', '/meta/publish', { ...pub, image: '', media: 'video' })).status === 400);
+  mock.state.failAt = 'advideos';
+  const vf = (await a('POST', '/meta/video', { name: 'bozuk.mov', size: 5 })).body.token; await rawChunk(a, vf, 0, Buffer.alloc(5, 1)); await a('POST', '/meta/video/' + vf + '/finish');
+  let vfs; for (let i = 0; i < 50; i++) { vfs = (await a('GET', '/meta/video/' + vf)).body; if (vfs.state !== 'sending') break; await new Promise((r) => setTimeout(r, 40)); }
+  mock.state.failAt = null;
+  ok('Meta videoyu reddederse hata görünür', vfs.state === 'error' && /Video kabul edilmedi/.test(vfs.error) && (await a('POST', '/meta/publish', { ...pub, image: '', media: 'video', video: vf })).status === 400);
   ok('katalog doğrulaması', (await a('POST', '/meta/publish', { ...pub, source: 'catalog', catalog_id: 'k1', product_set_id: 'yok' })).status === 400 && (await a('POST', '/meta/publish', { ...pub, objective: 'traffic', source: 'catalog', catalog_id: 'k1', product_set_id: 'ps1' })).status === 400);
   ok('üye yayınlayamaz', (await b('POST', '/meta/publish', pub)).status === 409);
   // --- Yeniden adlandırma, silme, ek sütunlar, kampanyaya göre süzme ---
