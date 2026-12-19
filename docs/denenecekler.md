@@ -11,6 +11,7 @@ Kendi test ortamında doğrulanmış ama gerçek Meta hesabında henüz denenmem
 - [ ] **Kurallar Canlı modda.** Öneri modundaki öneriler mantıklıysa Canlı'ya al, bir kuralın gerçekten uyguladığını gör. Reklam seti seviyesi açıkken de dene.
 - [ ] **Şablon editörü.** Kendi şablonunu yap (rozeti ürün fotoğrafındaki yazıyla çakışmayacak yere al), onunla tasarımlı katalog oluştur.
 - [ ] **Tasarımlı kataloğun günlük yenilenmesi.** Ertesi gün Meta'da fiyat ya da ürün değişikliği yansımış mı.
+- [ ] **Rakamların Meta ile uyuşması.** "Son 30 gün" artık Meta'daki gibi dün biter. Güncellemeden sonra harcanan, gösterim ve erişim Meta Reklam Yöneticisi'ndeki "Son 30 gün" ile aynı mı (ilk denemede bir günlük kayma vardı).
 - [ ] **Erişim ve sıklık sütunları.** Reklam yöneticisinde Erişim ve Sıklık dolu geliyor mu; Meta Reklam Yöneticisi'ndeki aynı dönemin rakamlarıyla uyuşuyor mu.
 - [ ] **Toplu işlem.** Birkaç kapalı test kampanyasını seçip toplu sil; birkaçını toplu durdur ya da yayına al. Onay penceresindeki liste doğru mu.
 

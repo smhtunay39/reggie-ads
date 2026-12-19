@@ -82,10 +82,14 @@ try {
   ok('reklamlar', adsL.length === 3 && a1n.spend === 180 && a1n.revenue === 1100 && a1n.adset === 'Geniş kitle' && !adsL.some((x) => x.name === 'Silinmiş'));
   const iso = (off) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Istanbul' }).format(new Date(Date.now() - off * 86400000));
   const spendOf = async (q) => (await a('GET', '/overview?' + q)).body.campaigns.find((x) => x.name === 'Satış kampanyası').spend;
-  ok('bugün / dün süzgeci', (await spendOf('range=today')) === 120.5 && (await spendOf('range=yesterday')) === 0 && (await spendOf('range=30')) === 220.5);
-  ok('özel tarih aralığı', (await spendOf('from=' + iso(29) + '&to=' + iso(1))) === 100 && (await spendOf('from=' + iso(0) + '&to=' + iso(0))) === 120.5);
+  ok('bugün / dün süzgeci', (await spendOf('range=today')) === 0 && (await spendOf('range=yesterday')) === 120.5 && (await spendOf('range=30')) === 220.5);
+  ok('özel tarih aralığı', (await spendOf('from=' + iso(29) + '&to=' + iso(2))) === 100 && (await spendOf('from=' + iso(1) + '&to=' + iso(1))) === 120.5);
+  // Meta'daki gibi "son N gün" dün biter, bugünü içermez; işlem geçmişi ise bugünü de gösterir.
+  db.prepare('INSERT INTO metrics (campaign_id, day, spend, revenue, conv, clicks, impr) SELECT campaign_id, ?, 7, 0, 0, 1, 10 FROM metrics WHERE day = ? AND spend = 120.5').run(iso(0), iso(1));
+  ok('son N gün bugünü içermez', (await spendOf('range=30')) === 220.5 && (await spendOf('range=7')) === 120.5 && (await spendOf('range=3')) === 120.5 && (await spendOf('range=today')) === 7 && (await spendOf('from=' + iso(29) + '&to=' + iso(0))) === 227.5);
+  db.prepare('DELETE FROM metrics WHERE day = ? AND spend = 7').run(iso(0));
   ok('bozuk tarih son 30 güne düşer', (await spendOf("from=2026-13-99&to=x' OR 1=1")) === 220.5 && (await spendOf('from=' + iso(0) + '&to=' + iso(5))) === 220.5);
-  ok('rapor ve reklam seti aralığı', (await a('GET', '/reports?range=today')).body.daily.every((d) => d.day === iso(0)) && (await a('GET', '/meta/nodes?level=adset&range=yesterday')).body.nodes.find((x) => x.name === 'Geniş kitle').spend === 0);
+  ok('rapor ve reklam seti aralığı', (await a('GET', '/reports?range=yesterday')).body.daily.every((d) => d.day === iso(1)) && (await a('GET', '/meta/nodes?level=adset&range=today')).body.nodes.find((x) => x.name === 'Geniş kitle').spend === 0);
   const rc = (await a('GET', '/meta/reach?range=7')).body.reach, c1id = (await a('GET', '/overview')).body.campaigns.find((q) => q.source === 'meta' && q.spend > 200).id, rs = (await a('GET', '/meta/reach?level=adset&range=7')).body.reach;
   ok('erişim dönem toplamı olarak gelir', rc[c1id].reach === 3100 && Math.abs(rc[c1id].frequency - 2.258) < 1e-9 && Object.keys(rc).length === 1 && rs[sets.find((q) => q.name === 'Geniş kitle').id].reach === 3100);
   const rcN = mock.state.reachCalls; await a('GET', '/meta/reach?range=7');

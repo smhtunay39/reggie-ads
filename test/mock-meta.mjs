@@ -115,6 +115,8 @@ export function startMock({ secret = 'sir', port = 0 } = {}) {
     if (p === '/v27.0/act_111/ads') return j({ data: Object.entries(state.ads).map(([id, c]) => ({ id, ...c })) });
     if (p === '/v27.0/act_111/insights') {
       const tr = JSON.parse(g('time_range')); ranges.push(tr);
+      // Son tam gün: veriler düne yazılır (panelde "son N gün" bugünü içermez).
+      const lastDay = tr ? new Date(Date.parse(tr.until) - 86400000).toISOString().slice(0, 10) : '';
       // Erişim günlere bölünmeden, dönem toplamı olarak istenir.
       if (/(^|,)reach(,|$)/.test(g('fields') || '')) { state.reachCalls = (state.reachCalls || 0) + 1; const k = g('level') + '_id', id = { campaign: 'c1', adset: 's1', ad: 'a1' }[g('level')]; return j({ data: [{ [k]: id, reach: '3100', frequency: '2.258' }, { [k]: 'yok', reach: '5', frequency: '1' }] }); }
       const row = (extra, spend, impr, clicks, more) => ({ ...extra, spend: String(spend), impressions: String(impr), clicks: String(clicks), ...(more || {}) });
@@ -129,12 +131,12 @@ export function startMock({ secret = 'sir', port = 0 } = {}) {
         if (g('breakdowns') === 'product_id') return j({ data: state.sold });
         return B[g('breakdowns')] ? j({ data: B[g('breakdowns')] }) : j({ error: { message: 'Invalid breakdown', code: 100 } }, 400);
       }
-      if (g('level') === 'adset') return j({ data: [row({ adset_id: 's1', date_start: tr.until }, 120.5, 4000, 90, buy(6, 840)), row({ adset_id: 's1', date_start: tr.since }, 100, 3000, 70, buy(4, 500)), row({ adset_id: 's2', date_start: tr.until }, 50, 1000, 20, { actions: [{ action_type: 'lead', value: '5' }] })] });
-      if (g('level') === 'ad') return j({ data: [row({ ad_id: 'a1', date_start: tr.until }, 80, 2600, 60, buy(4, 600)), row({ ad_id: 'a2', date_start: tr.until }, 40.5, 1400, 30, buy(2, 240)), row({ ad_id: 'a1', date_start: tr.since }, 100, 3000, 70, buy(4, 500)), row({ ad_id: 'a3', date_start: tr.until }, 50, 1000, 20, { actions: [{ action_type: 'lead', value: '5' }] })] });
+      if (g('level') === 'adset') return j({ data: [row({ adset_id: 's1', date_start: lastDay }, 120.5, 4000, 90, buy(6, 840)), row({ adset_id: 's1', date_start: tr.since }, 100, 3000, 70, buy(4, 500)), row({ adset_id: 's2', date_start: lastDay }, 50, 1000, 20, { actions: [{ action_type: 'lead', value: '5' }] })] });
+      if (g('level') === 'ad') return j({ data: [row({ ad_id: 'a1', date_start: lastDay }, 80, 2600, 60, buy(4, 600)), row({ ad_id: 'a2', date_start: lastDay }, 40.5, 1400, 30, buy(2, 240)), row({ ad_id: 'a1', date_start: tr.since }, 100, 3000, 70, buy(4, 500)), row({ ad_id: 'a3', date_start: lastDay }, 50, 1000, 20, { actions: [{ action_type: 'lead', value: '5' }] })] });
       return j({ data: [
-        { campaign_id: 'c1', date_start: tr.until, spend: '120.50', impressions: '4000', clicks: '90', inline_link_clicks: '61', actions: [{ action_type: 'link_click', value: '90' }, { action_type: 'omni_purchase', value: '6' }], action_values: [{ action_type: 'omni_purchase', value: '840.00' }] },
+        { campaign_id: 'c1', date_start: lastDay, spend: '120.50', impressions: '4000', clicks: '90', inline_link_clicks: '61', actions: [{ action_type: 'link_click', value: '90' }, { action_type: 'omni_purchase', value: '6' }], action_values: [{ action_type: 'omni_purchase', value: '840.00' }] },
         { campaign_id: 'c1', date_start: tr.since, spend: '100', impressions: '3000', clicks: '70', actions: [{ action_type: 'purchase', value: '4' }], action_values: [{ action_type: 'purchase', value: '500' }] },
-        { campaign_id: 'c2', date_start: tr.until, spend: '50', impressions: '1000', clicks: '20', actions: [{ action_type: 'lead', value: '5' }] }] });
+        { campaign_id: 'c2', date_start: lastDay, spend: '50', impressions: '1000', clicks: '20', actions: [{ action_type: 'lead', value: '5' }] }] });
     }
     if (p.startsWith('/v27.0/act_222/')) return j({ data: [] });
     j({ error: { message: 'Bilinmeyen yol: ' + p } }, 404);

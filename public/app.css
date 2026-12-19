@@ -265,3 +265,4 @@ input[type=file] { font: inherit; padding: 10px 0; }
 .bulkbar[hidden] { display: none; } .bulkbar b { margin-right: 6px; }
 .bulkbar .btn.ghost { background: #fff; }
 td input[type=checkbox], th input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--violet); cursor: pointer; }
+.namecell { min-width: 230px; }

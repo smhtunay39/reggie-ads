@@ -103,7 +103,7 @@ r.delete('/campaigns/:id', write, wrap(async (req, res) => {
 
 // ---- Otomatik kurallar ----
 r.get('/rules', (req, res) => {
-  const on = new Set(db.prepare('SELECT rule_id FROM rules WHERE business_id = ? AND enabled = 1').all(bid(req)).map((q) => q.rule_id)), p = period(req.query);
+  const on = new Set(db.prepare('SELECT rule_id FROM rules WHERE business_id = ? AND enabled = 1').all(bid(req)).map((q) => q.rule_id)), p = period(req.query, true);
   res.json({
     rules: rules.RULES.map(({ test, factor, ...rest }) => ({ ...rest, enabled: on.has(rest.id) })),
     period: p,
