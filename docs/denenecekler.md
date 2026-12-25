@@ -20,6 +20,7 @@ Kendi test ortamında doğrulanmış ama gerçek Meta hesabında henüz denenmem
 - [ ] **Reklam setini panelden düzenleme.** Reklam yöneticisi > Reklam setleri > Düzenle. Kapalı bir test reklam setinde yaş, cinsiyet, kitle, ilgi alanı ve bitiş tarihini değiştir; Meta Reklam Yöneticisi'nde aynı değerler görünüyor mu, konum ve yerleşim bozulmadan kalmış mı.
 - [ ] **Reklamı panelden düzenleme.** Reklamlar > Düzenle. Kapalı bir test reklamında metni, başlığı, adresi ve düğmeyi değiştir; Meta'da önizleme yeni haliyle mi. Tek görsel, video, çoklu görsel ve katalog reklamında ayrı ayrı dene.
 - [ ] **Ek görseller.** Katalog > Ürün tasarımı > "Logolar ve görseller": ikinci bir logo ya da rozet yükle, şablon editöründe "Ekle" satırından şablona koy, gerçek önizlemede ve tasarımlı katalogda çıkıyor mu.
+- [ ] **Strateji önerileri.** AI strateji > Öneriler. "Sepeti terk edenler (son 7 gün)" kur: Hedef kitle ekranında "RG ·" kitleleri oluşmuş mu, kampanya ekranı doğru hedeflemeyle açılıyor mu. Sonra "Son 60 günün alıcılarına benzeyenler" (benzer kitle hemen kurulamazsa birkaç saat sonra yeniden dene) ve videosu olan bir sayfayla "Çok izlenen videoyu izleyenlere benzeyenler".
 
 ## Tamamlananlar
 

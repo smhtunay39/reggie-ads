@@ -180,6 +180,7 @@ app.addEventListener('change', (e) => { if (e.target.closest('form.f') && docume
 
 async function publishWizard(ms) {
   if (!S.pub) S.pub = { step: 0, max: 0, image: null, v: { objective: 'sales', budget_level: 'adset', daily_budget: 150, advantage: 'on', age_min: 18, age_max: 65, gender: 'all', cta: 'SHOP_NOW', name: S.draft.name || '', aud: S.pubAud || '' } };
+  if (S.pubGoal) { Object.assign(S.pub.v, { objective: S.pubGoal, advantage: S.pubAdv === false ? 'off' : 'on' }); if (S.pubGoal !== 'sales') S.pub.v.cta = 'LEARN_MORE'; S.pubGoal = ''; S.pubAdv = null; }
   S.pubAud = '';
   if (S.pubSet) { Object.assign(S.pub.v, { objective: 'sales', source: 'catalog', catset: S.pubSet }); S.pubSet = ''; }
   const P = S.pub, v = P.v, as = P.assets || (P.assets = await api('GET', '/meta/assets')), au = P.auds || (P.auds = await api('GET', '/meta/audiences').catch(() => ({ audiences: [], presets: [] })));
@@ -350,6 +351,45 @@ async function nodeEdit(A) {
     (D.editable ? `<p class="small muted">Görsel ya da video buradan değiştirilmez; aynı medya korunur. ${D.messaging ? 'Mesaj reklamında düğme ve hedef sabittir. ' : ''}${D.kind === 'carousel' ? 'Kartların kendi başlıkları ve adresleri korunur. ' : ''}Yeni medya için yeni bir reklam oluştur.</p>` : '') });
 }
 
+// ---------- Strateji önerileri: hazır kurgular ----------
+async function playbookLib(owner) {
+  const L = S.lib || (S.lib = { cat: 'Tümü', biz: 'Tümü', pick: null, vids: null, sel: [], page: '' });
+  const d = await api('GET', '/playbooks'), sig = d.signals, GOAL = Object.fromEntries(PUB_GOALS);
+  if (!sig.linked) return note('Öneriler Meta hesabındaki veriye göre hazırlanır; önce Meta hesabını bağla.', 'warn', 'Entegrasyona git', () => go('#/panel/integ'));
+  const run = async (pb, body) => {
+    const r = await api('POST', '/playbooks/' + pb.id + '/apply', body || {});
+    L.pick = null; L.vids = null; L.sel = [];
+    const made = (r.created.length ? r.created.length + ' yeni kitle oluşturuldu' : 'Kitleler zaten vardı') + (r.reused.length && r.created.length ? ', ' + r.reused.length + ' kitle yeniden kullanıldı' : '') + '.';
+    if (!r.preset_id) { toast(made + ' Benzer kitle henüz kurulamadı: ' + r.pending[0].error + ' Kaynak kitle Meta\'da dolunca (genelde birkaç saat) aynı öneriyi yeniden kur.', true); return render(); }
+    toast(made + (r.pending.length ? ' Bir benzer kitle kurulamadı: ' + r.pending[0].error : '') + ' Şimdi kampanyayı tamamla.');
+    S.pub = null; S.pubAud = 'p:' + r.preset_id; S.pubGoal = r.objective; S.pubAdv = r.advantage; go('#/panel/new');
+  };
+  const confirm = (pb, body) => modal('Öneri kurulsun mu?', [], 'Kitleleri kur ve devam et', () => run(pb, body), '"' + pb.title + '" için gereken kitleler Meta\'da oluşturulacak (aynı isimde varsa yeniden kullanılır) ve kampanya oluşturma ekranı bu hedeflemeyle açılacak. Kampanya sen görseli ve metni girip gönderene kadar oluşmaz.');
+  // Video seçimi isteyen öneri: sayfanın videoları izlenmeye göre sıralı gelir.
+  if (L.pick) {
+    const pb = d.playbooks.find((x) => x.id === L.pick), page = sig.pages.find((x) => x.id === L.page) || sig.pages[0];
+    if (!L.vids || L.vidsPage !== page.id) { L.vids = (await api('GET', '/meta/videos?page_id=' + page.id)).videos; L.vidsPage = page.id; L.sel = L.sel.filter((id) => L.vids.some((v) => v.id === id)); }
+    const pageSeg = sig.pages.length > 1 ? `<div class="field"><span class="flabel">Hangi sayfanın videoları?</span><div class="seg" role="group" aria-label="Sayfa">${sig.pages.map((x) => `<button type="button" class="${x.id === page.id ? 'on' : ''}" aria-pressed="${x.id === page.id}" ${on(() => { L.page = x.id; L.sel = []; render(); })}>${esc(x.name)}</button>`).join('')}</div></div>` : '';
+    const grid = L.vids.length ? `<div class="posts" style="grid-template-columns:repeat(auto-fill,minmax(190px,1fr))">${L.vids.map((v) => `<button type="button" class="post${L.sel.includes(v.id) ? ' sel' : ''}" aria-pressed="${L.sel.includes(v.id)}" ${on(() => { L.sel = L.sel.includes(v.id) ? L.sel.filter((x) => x !== v.id) : L.sel.concat(v.id).slice(0, 20); render(); })}>${v.image ? `<img alt="" loading="lazy" referrerpolicy="no-referrer" src="${esc(v.image)}">` : '<div class="ap-empty">Kapak yok</div>'}<b>${esc(v.title)}</b><span class="small muted">${n(v.views)} izlenme${v.seconds ? ' · ' + v.seconds + ' sn' : ''}${v.at ? ' · ' + day(v.at) : ''}</span></button>`).join('')}</div>`
+      : note('Bu Facebook sayfasında video bulunamadı. Yalnızca Instagram\'da paylaşılan Reels videoları Meta tarafından bu yolla seçtirilmiyor; onlar için "Instagram takipçi ve etkileşenlerine benzeyenler" önerisini kullan.', 'info');
+    return `<div class="crumbs">${btn('← Önerilere dön', () => { L.pick = null; render(); }, 'ghost sm')}</div>` + box({ title: pb.title, desc: 'Kitleye girecek videoları seç (en çok izlenen başta)', body: pageSeg + grid +
+      `<div class="rowact" style="justify-content:flex-start">${owner && L.vids.length ? btn(L.sel.length ? L.sel.length + ' videoyla kur' : 'Video seç', () => (L.sel.length ? confirm(pb, { page_id: page.id, video_ids: L.sel }) : toast('En az bir video seç.', true)), 'primary') : ''}</div>
+      <p class="small muted">Kitle, seçilen videoları son bir yılda en az 10 saniye izleyenlerden oluşur. Çok az izlenen videodan kurulan kitle reklam göstermek için yetersiz kalabilir.</p>` });
+  }
+  const cats = ['Tümü'].concat(d.cats), biz = [['Tümü', 'Tümü']].concat(Object.entries(d.biz)), bizKey = (biz.find((x) => x[1] === L.biz) || biz[0])[0];
+  const shown = d.playbooks.filter((pb) => (L.cat === 'Tümü' || pb.cat === L.cat) && (bizKey === 'Tümü' || pb.biz.includes(bizKey))).sort((x, y) => x.missing.length - y.missing.length);
+  const have = [['Piksel', sig.pixel], ['Satın alma verisi' + (sig.purchases ? ' (' + n(sig.purchases30) + ' / 30 gün)' : ''), sig.purchases], ['Instagram hesabı', sig.instagram], ['Facebook sayfası', sig.page]];
+  const head = box({ title: 'Hesabında ne var?', desc: 'Öneriler bu veriye göre sıralanır; eksik veri gerektirenler sona düşer', body:
+    `<div class="rowact" style="justify-content:flex-start;flex-wrap:wrap">${have.map((h) => tag((h[1] ? '✓ ' : '✕ ') + h[0], h[1] ? 'ok' : 'warn')).join('')}</div>
+     <div class="tools"><div class="field"><span class="flabel">İşletme türü</span>${seg('İşletme türü', biz.map((x) => x[1]), L.biz, (o) => { L.biz = o; render(); })}</div></div>
+     <div class="field"><span class="flabel">Amaç</span>${seg('Öneri türü', cats, L.cat, (o) => { L.cat = o; render(); })}</div>` });
+  const card = (pb) => `<article class="pb${pb.missing.length ? ' off' : ''}"><div class="pb-top">${tag(pb.cat, 'info')}${tag(GOAL[pb.objective] || pb.objective)}</div><h3>${esc(pb.title)}</h3><p>${esc(pb.what)}</p>
+    <ul>${pb.steps.map((st) => `<li><b>${esc(st.use)}:</b> ${esc(st.text)}</li>`).join('')}</ul><p class="small muted">${esc(pb.why)}</p>
+    ${pb.missing.length ? `<p class="small bad">${esc(pb.missing.join('. '))}.</p>` : owner && sig.canWrite ? `<div>${btn(pb.pick === 'video' ? 'Video seç ve kur' : 'Kur', () => (pb.pick === 'video' ? (L.pick = pb.id, L.vids = null, render()) : confirm(pb)), 'sm')}</div>` : '<p class="small muted">Kurmak için işletme sahibi ve yönetme izni gerekir.</p>'}</article>`;
+  return head + box({ title: 'Öneriler', desc: shown.length + ' kurgu' + (shown.some((x) => !x.missing.length) ? ' · ' + shown.filter((x) => !x.missing.length).length + ' tanesi şu an kurulabilir' : ''), body: shown.length ? `<div class="pbgrid">${shown.map(card).join('')}</div>` : note('Bu süzgeçte öneri yok.', 'info') }) +
+    '<p class="small muted">"Kur" yalnızca kitleleri oluşturur ve kampanya ekranını açar; para harcatmaz. Kitleler Hedef kitle ekranında "RG ·" ile başlayan isimlerle görünür.</p>';
+}
+
 const SCREENS = {
   async home() {
     const d = await api('GET', '/overview?' + rangeQ()), c = d.campaigns;
@@ -483,6 +523,11 @@ const SCREENS = {
 
   async strat() {
     const owner = S.me.role === 'owner';
+    const [stTab, stTabs] = tabs('Strateji', ['Öneriler', 'Test ve ölçekleme']);
+    if (stTab === 'Öneriler') return stTabs + await playbookLib(owner);
+    return stTabs + await SCREENS.stratTest(owner);
+  },
+  async stratTest(owner) {
     let d = await api('GET', '/strategy');
     const how = box({ title: 'Nasıl çalışır?', desc: 'Test et, kazananı büyüt, kaybedeni kapat', body: cards([
       { tag: 'Aşama 1', kind: 'info', title: 'Test', desc: 'Seçtiğin testler eşit bütçeyle, katalog reklamı olarak kurulur. Her test en az birkaç gün ve bir günlük bütçesi kadar harcama yapmadan değerlendirilmez.' },

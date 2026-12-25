@@ -273,3 +273,12 @@ td input[type=checkbox], th input[type=checkbox] { width: 18px; height: 18px; ac
 .imglib img { display: block; width: 100%; aspect-ratio: 1; object-fit: contain; }
 .imglib figcaption { font-size: 12px; font-weight: 600; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: #fff; border-radius: 8px; margin-top: 6px; padding: 2px 4px; }
 .imglib .icon { position: absolute; top: 4px; right: 4px; background: #fff; border-radius: 50%; }
+
+/* Strateji önerileri */
+.pbgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
+.pb { display: flex; flex-direction: column; gap: 8px; padding: 18px; border: 2px solid var(--line); border-radius: 24px; background: #fff; }
+.pb.off { background: var(--soft); }
+.pb h3 { margin: 0; font: 700 18px/1.25 var(--display); } .pb p { margin: 0; }
+.pb ul { margin: 0; padding-left: 18px; font-size: 13px; display: flex; flex-direction: column; gap: 2px; }
+.pb-top { display: flex; gap: 6px; flex-wrap: wrap; }
+.pb > div:last-child { margin-top: auto; padding-top: 4px; }

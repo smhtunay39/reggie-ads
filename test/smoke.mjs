@@ -402,6 +402,33 @@ try {
   mock.created.length = 0; await a('POST', '/meta/publish', { ...pub, name: 'Gönderili', image: '', source: 'post_fb', post_id: 'p1_100' }); await a('POST', '/meta/sync');
   const pAd = (await a('GET', '/meta/nodes?level=ad')).body.nodes.find((q) => q.name === 'Gönderili · reklam'), pd = (await a('GET', '/meta/nodes/' + pAd.id + '/detail')).body.detail;
   ok('gönderi reklamının metni değiştirilemez', pd.editable === false && pd.kind === 'post' && /gönderi/.test(pd.reason) && (await a('PATCH', '/meta/nodes/' + pAd.id, { creative: { text: 'x' } })).status === 409);
+  // --- Strateji önerileri: hazır kurgular kitleleri kurar, kayıtlı hedefleme yapar ---
+  const lib = (await a('GET', '/playbooks')).body, pbOf = (id) => lib.playbooks.find((q) => q.id === id);
+  ok('öneri kütüphanesi', lib.playbooks.length >= 24 && lib.signals.linked && lib.signals.pixel && lib.signals.instagram && pbOf('lal-buyers-60').steps.length === 3 && pbOf('lal-buyers-60').steps[1].text.includes('%1') && pbOf('lal-video').pick === 'video'
+    && new Set(lib.playbooks.map((q) => q.id)).size === lib.playbooks.length && lib.playbooks.every((q) => lib.cats.includes(q.cat) && q.biz.every((k) => lib.biz[k]) && q.what && q.why));
+  ok('eksik veri öneride görünür', (await b('GET', '/playbooks')).body.playbooks.every((q) => q.missing[0] === 'Meta hesabı bağlı değil') && (await b('POST', '/playbooks/rt-cart-7/apply')).status === 409);
+  db.prepare("INSERT OR REPLACE INTO metrics (campaign_id, day, spend, revenue, conv, clicks, impr) SELECT id, ?, 1, 1, 3, 1, 1 FROM campaigns WHERE source = 'meta' LIMIT 1").run(iso(3));
+  mock.created.length = 0;
+  const ap1 = await a('POST', '/playbooks/lal-buyers-60/apply'), mk = () => mock.created.filter((q) => q.kind === 'audiences').map((q) => q.body);
+  const pre1 = (await a('GET', '/meta/audiences')).body.presets.find((q) => q.id === ap1.body.preset_id);
+  ok('alıcı benzeri kurulur', ap1.status === 200 && ap1.body.objective === 'sales' && ap1.body.created.length === 3 && mk()[0].name === 'RG · Alışveriş yapanlar · 60 gün' && mk()[1].subtype === 'LOOKALIKE' && JSON.parse(mk()[1].lookalike_spec).ratio === 0.01 && mk()[1].name === 'RG · Alışveriş yapanlar · 60 gün · %1 benzer'
+    && pre1.name === 'Strateji: Son 60 günün alıcılarına benzeyenler' && pre1.include.length === 1 && pre1.include[0].name.endsWith('%1 benzer') && pre1.exclude.length === 1 && pre1.exclude[0].name === 'RG · Alışveriş yapanlar · 30 gün');
+  mock.created.length = 0;
+  const ap2 = await a('POST', '/playbooks/lal-buyers-60/apply');
+  ok('ikinci kurulumda kitleler yeniden kullanılır', ap2.status === 200 && mk().length === 0 && ap2.body.reused.length === 3 && (await a('GET', '/meta/audiences')).body.presets.filter((q) => q.name === pre1.name).length === 1);
+  mock.created.length = 0;
+  const ap3 = await a('POST', '/playbooks/lal-video/apply', { page_id: 'p1', video_ids: ['700002'] }), vr = JSON.parse(mk()[0].rule);
+  ok('video izleyen benzeri kurulur', ap3.status === 200 && ap3.body.objective === 'engagement' && mk()[0].subtype === 'ENGAGEMENT' && vr[0].object_id === '700002' && vr[0].event_name === 'video_view_10s' && mk()[0].retention_days === '365' && mk()[1].subtype === 'LOOKALIKE'
+    && (await a('POST', '/playbooks/lal-video/apply', { page_id: 'p1', video_ids: [] })).status === 400 && (await a('POST', '/playbooks/lal-video/apply', { page_id: 'p1', video_ids: ['999'] })).status === 400);
+  const vids = (await a('GET', '/meta/videos?page_id=p1')).body.videos;
+  ok('videolar izlenmeye göre sıralanır', vids.length === 2 && vids[0].id === '700002' && vids[0].views === 54000 && vids[0].title === 'Çok izlenen tanıtım' && vids[1].seconds === 14);
+  mock.created.length = 0; mock.state.noLookalike = true;
+  const ap4 = await a('POST', '/playbooks/lal-cart/apply'); mock.state.noLookalike = false;
+  ok('benzer kitle reddedilirse kaynak kalır, hedefleme kurulmaz', ap4.status === 200 && ap4.body.preset_id === null && ap4.body.pending.length === 1 && /çok küçük/.test(ap4.body.pending[0].error) && ap4.body.created.includes('RG · Sepete ekleyenler · 30 gün'));
+  mock.created.length = 0;
+  const ap5 = await a('POST', '/playbooks/rt-cart-7/apply'), pre5 = (await a('GET', '/meta/audiences')).body.presets.find((q) => q.id === ap5.body.preset_id);
+  ok('yeniden hedefleme kurulur', ap5.status === 200 && ap5.body.advantage === false && pre5.include[0].name === 'RG · Sepete ekleyenler · 7 gün' && pre5.exclude[0].name === 'RG · Alışveriş yapanlar · 7 gün' && JSON.parse(mk()[0].rule).inclusions.rules[0].retention_seconds === 7 * 86400);
+  ok('Instagram önerisi doğru sayfayı ister', (await a('POST', '/playbooks/msg-instagram/apply', { page_id: 'p3' })).status === 400 && (await a('POST', '/playbooks/msg-instagram/apply', { page_id: 'p1' })).body.objective === 'messages' && (await a('POST', '/playbooks/yok/apply')).status === 404);
   // --- Manuel yükleme: çoklu görsel (dönen kart) ve video ---
   const ih1 = await a('POST', '/meta/image', { image: img }), ih2 = await a('POST', '/meta/image', { image: img });
   ok('görsel ayrı yüklenir', ih1.status === 200 && /^h/.test(ih1.body.hash) && ih2.body.hash !== ih1.body.hash && (await a('POST', '/meta/image', { image: 'data:text/html;base64,AAAA' })).status === 400 && (await b('POST', '/meta/image', { image: img })).status === 409);

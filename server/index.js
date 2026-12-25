@@ -6,6 +6,7 @@ const billing = require('./billing');
 const rules = require('./rules');
 const meta = require('./meta');
 const strategy = require('./strategy');
+const playbooks = require('./playbooks');
 const catalog = require('./catalog');
 const design = require('./design');
 
@@ -41,6 +42,7 @@ app.use('/api/auth', auth.router);
 app.use('/api/admin', require('./admin'));
 app.use('/api/meta', meta.router);
 app.use('/api/strategy', strategy.router);
+app.use('/api/playbooks', playbooks.router);
 app.use('/api/catalog', catalog.router);
 // Katalog tasarımı uçları '/api/studio' altındadır; '/api/design' Tasarım (istek) ekranına aittir.
 app.use('/api/studio', design.router);

@@ -70,11 +70,14 @@ export function startMock({ secret = 'sir', port = 0 } = {}) {
     if (p === '/v27.0/biz1/owned_product_catalogs' && q.method !== 'POST') return j({ data: [{ id: 'k1', name: 'Ana katalog', product_count: 541, product_sets: { data: [{ id: 'ps1', name: 'Tüm ürünler', product_count: 541 }, { id: 'ps2', name: 'Çok satanlar', product_count: 25 }].concat(Object.entries(state.psets).map(([id, x]) => ({ id, name: x.name, product_count: 2 }))) } }, { id: 'k2', name: 'İkinci katalog', product_count: 1, product_sets: { data: [{ id: 'ps9', name: 'All Products', product_count: 1 }] } }] });
     if (p === '/v27.0/biz1/client_product_catalogs') return j({ data: [] });
     if (p === '/v27.0/p1') return j({ id: 'p1', access_token: 'uzun-anahtar' });
+    if (p === '/v27.0/p1/videos') return j({ data: state.noVideos ? [] : [{ id: '700001', title: 'Az izlenen', picture: 'https://ornek.com/v1.jpg', views: 120, length: 14.2, created_time: '2026-11-01T10:00:00+0000' }, { id: '700002', description: 'Çok izlenen tanıtım', picture: 'https://ornek.com/v2.jpg', views: 54000, length: 31, created_time: '2026-10-01T10:00:00+0000' }] });
+    if (/^\/v27\.0\/p\d\/videos$/.test(p)) return j({ data: [] });
     if (p === '/v27.0/p1/published_posts') return j({ data: [{ id: 'p1_900', message: 'Yeni sezon geldi', full_picture: 'https://ornek.com/a.jpg', created_time: '2026-12-01T10:00:00+0000', permalink_url: 'https://facebook.com/p1/posts/900' }] });
     if (p === '/v27.0/ig1/media') return j({ data: [{ id: '777', caption: 'Reels', media_type: 'VIDEO', thumbnail_url: 'https://ornek.com/t.jpg', permalink: 'https://instagram.com/p/x', timestamp: '2026-12-02T10:00:00+0000' }] });
     if (p === '/v27.0/act_111/customaudiences' && q.method === 'POST') {
       const body = Object.fromEntries(form); delete body.access_token; delete body.appsecret_proof;
       if (state.noTos) return j({ error: { message: 'Custom audience terms have not been accepted', code: 2650 } }, 400);
+      if (state.noLookalike && body.subtype === 'LOOKALIKE') return j({ error: { message: 'Source audience is too small', error_user_msg: 'Kaynak kitle benzer kitle için henüz çok küçük.', code: 2654 } }, 400);
       const id = '9000' + (++state.seq); state.audiences[id] = { name: body.name, subtype: body.subtype || (JSON.parse(body.rule).inclusions.rules[0].event_sources[0].type === 'pixel' ? 'WEBSITE' : 'ENGAGEMENT'), approximate_count_lower_bound: 1000, approximate_count_upper_bound: 1500, time_created: 1797000000 };
       created.push({ kind: 'audiences', id, body }); return j({ id });
     }

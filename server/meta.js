@@ -415,8 +415,22 @@ r.get('/audiences', wrap(async (req, res) => {
   res.json({ connected: true, canWrite: canWrite(c), audiences, error, presets: presets(req.business.id) });
 }));
 
-r.post('/audiences', requireOwner, requireWritable, wrap(async (req, res) => {
-  const c = audConn(req), b = req.body || {}, accessToken = open(c.token_enc), acct = '/act_' + c.account_id;
+// Sayfanın videoları (video izleyen kitlesi için). Instagram'a özel Reels videoları bu yolla seçilemez.
+const VIDEO_EVENTS = { video_watched: 'En az 3 saniye izleyenler', video_view_10s: 'En az 10 saniye izleyenler' };
+async function pageVideos(c, pageId) {
+  const token = open(c.token_enc), page = (await assets(c)).pages.find((p) => p.id === String(pageId)) || fail(400, 'Sayfa bulunamadı.');
+  const pt = await pageToken(page.id, token).catch(() => token);
+  const rows = (await graph('/' + page.id + '/videos', { fields: 'id,title,description,picture,views,length,created_time', limit: '50' }, pt)).data || [];
+  return rows.map((v) => ({ id: String(v.id), title: String(v.title || v.description || 'Başlıksız video').slice(0, 90), image: v.picture || '', views: Number(v.views) || 0, seconds: Math.round(Number(v.length) || 0), at: v.created_time || '' })).sort((a, b) => b.views - a.views);
+}
+r.get('/videos', wrap(async (req, res) => {
+  const c = conn(req.business.id);
+  if (!c || !c.account_id) fail(409, 'Önce Meta hesabını bağla.');
+  res.json({ videos: await pageVideos(c, req.query.page_id) });
+}));
+// Özel kitle ya da benzer kitle oluşturur; kitle ekranı ve strateji önerileri aynı yolu kullanır.
+async function makeAudience(c, b) {
+  const accessToken = open(c.token_enc), acct = '/act_' + c.account_id;
   const days = Math.round(Number(b.days)), secs = days * 86400;
   let params;
   if (b.kind === 'lookalike') {
@@ -425,6 +439,13 @@ r.post('/audiences', requireOwner, requireWritable, wrap(async (req, res) => {
     const pct = Math.round(Number(b.ratio));
     if (!(pct >= 1 && pct <= 10)) fail(400, 'Benzerlik oranı %1 ile %10 arasında olmalı.');
     params = { name: str(b.name, 120) || origin.name + ' · %' + pct + ' benzer', subtype: 'LOOKALIKE', origin_audience_id: origin.id, lookalike_spec: JSON.stringify({ ratio: pct / 100 }) }; // ülke artık kitlede değil, reklam setinin konumunda belirlenir
+  } else if (b.kind === 'video') {
+    if (!(days >= 1) || days > 365) fail(400, 'Gün sayısı 1 ile 365 arasında olmalı.');
+    if (!(b.event in VIDEO_EVENTS)) fail(400, 'İzleme süresini seç.');
+    const mine = new Set((await pageVideos(c, b.page_id)).map((v) => v.id)), vids = [...new Set((Array.isArray(b.video_ids) ? b.video_ids : []).map(String))].slice(0, 20);
+    if (!vids.length) fail(400, 'En az bir video seç.');
+    if (vids.some((id) => !mine.has(id))) fail(400, 'Seçilen videolardan biri bu sayfada yok.');
+    params = { name: str(b.name, 120) || 'Video izleyenler · son ' + days + ' gün', subtype: 'ENGAGEMENT', prefill: '1', retention_days: String(days), rule: JSON.stringify(vids.map((id) => ({ object_id: id, event_name: b.event }))) };
   } else {
     if (!(days >= 1)) fail(400, 'Gün sayısını yaz.');
     const have = await assets(c);
@@ -437,7 +458,7 @@ r.post('/audiences', requireOwner, requireWritable, wrap(async (req, res) => {
       label = { all: 'Site ziyaretçileri', ViewContent: 'Ürün görüntüleyenler', AddToCart: 'Sepete ekleyenler', InitiateCheckout: 'Ödemeye başlayanlar', Purchase: 'Alışveriş yapanlar' }[b.event];
     } else if (b.kind === 'instagram' || b.kind === 'page') {
       const page = have.pages.find((p) => p.id === String(b.page_id)) || have.pages[0] || fail(400, 'Sayfa bulunamadı.');
-      if (b.kind === 'instagram') { if (!page.instagram) fail(400, 'Bu sayfaya bağlı Instagram hesabı yok.'); source = { id: page.instagram.id, type: 'ig_business' }; filter = { field: 'event', operator: 'eq', value: 'ig_business_profile_all' }; label = 'Instagram ile etkileşenler'; }
+      if (b.kind === 'instagram') { if (!page.instagram) fail(400, 'Bu sayfaya bağlı Instagram hesabı yok.'); source = { id: page.instagram.id, type: 'ig_business' }; filter = { field: 'event', operator: 'eq', value: b.event === 'engaged' ? 'ig_business_profile_engaged' : 'ig_business_profile_all' }; label = b.event === 'engaged' ? 'Instagram içerikleriyle etkileşenler' : 'Instagram ile etkileşenler'; }
       else { source = { id: page.id, type: 'page' }; filter = { field: 'event', operator: 'eq', value: 'page_engaged' }; label = 'Facebook sayfasıyla etkileşenler'; }
     } else fail(400, 'Kitle türünü seç.');
     if (days > max) fail(400, 'Bu kitle türünde en fazla ' + max + ' gün seçilebilir.');
@@ -447,8 +468,12 @@ r.post('/audiences', requireOwner, requireWritable, wrap(async (req, res) => {
   let made;
   try { made = await graphPost(acct + '/customaudiences', params, accessToken); }
   catch (e) { fail(e.status === 429 ? 429 : 502, e.message + (/terms|koşul|tos/i.test(e.message) ? ' Meta Reklam Yöneticisi → Kitleler bölümünde özel kitle koşullarını bir kez kabul etmen gerekiyor.' : '')); }
-  audit(req.user.id, req.business.id, 'meta_kitle', params.name);
-  res.json({ ok: true, id: String(made.id), name: params.name });
+  return { id: String(made.id), name: params.name };
+}
+r.post('/audiences', requireOwner, requireWritable, wrap(async (req, res) => {
+  const made = await makeAudience(audConn(req), req.body || {});
+  audit(req.user.id, req.business.id, 'meta_kitle', made.name);
+  res.json({ ok: true, id: made.id, name: made.name });
 }));
 
 r.delete('/audiences/:id', requireOwner, requireWritable, wrap(async (req, res) => {
@@ -938,6 +963,7 @@ const internals = {
   all: (bid, path, params) => graphAll(path, params, open(conn(bid).token_enc)),
   del: (bid, path) => graphDelete(path, open(conn(bid).token_enc)),
   purchases: (row) => Math.round(pick(row.actions, PURCHASE)),
+  makeAudience: (bid, b) => makeAudience(conn(bid), b), canWrite: (bid) => canWrite(conn(bid)), pageVideos: (bid, pageId) => pageVideos(conn(bid), pageId), VIDEO_EVENTS,
   hasScope: (bid, scope) => { const c = conn(bid); return !!c && String(c.scopes || '').split(',').includes(scope); },
 };
 module.exports = { router: r, sync, syncAll, configured, apply, applyNode, remove, publish, internals, ruleOptions, canWrite: (bid) => canWrite(conn(bid)) };
