@@ -362,6 +362,33 @@ try {
     && (await a('POST', '/meta/publish', { ...msgPub, channel: 'whatsapp', source: 'post_fb', post_id: 'p1_100' })).status === 400 && (await a('POST', '/meta/publish', { ...msgPub, channel: 'whatsapp', media: 'carousel', cards: [] })).status === 400);
   mock.created.length = 0;
   ok('etkileşim reklamı', (await a('POST', '/meta/publish', { ...pub, objective: 'engagement', name: 'Etkileşim', pixel_id: '' })).status === 200 && setOf().optimization_goal === 'POST_ENGAGEMENT' && mock.created.find((q) => q.kind === 'campaigns').body.objective === 'OUTCOME_ENGAGEMENT' && !setOf().attribution_spec && crOf().link_data.call_to_action.value.link === 'https://ornek.com/urun');
+  // --- Reklam seti ve reklam içeriğini panelden düzenleme ---
+  mock.created.length = 0;
+  await a('POST', '/meta/publish', { ...pub, name: 'Düzenlenecek', end_date: iso(-10), include_audiences: [], advantage: false });
+  await a('POST', '/meta/sync');
+  const eSet = (await a('GET', '/meta/nodes?level=adset')).body.nodes.find((q) => q.name === 'Düzenlenecek · reklam seti'), eAd = (await a('GET', '/meta/nodes?level=ad')).body.nodes.find((q) => q.name === 'Düzenlenecek · reklam');
+  const d0 = (await a('GET', '/meta/nodes/' + eSet.id + '/detail')).body.detail;
+  ok('reklam seti içeriği okunur', d0.level === 'adset' && d0.age_min === 25 && d0.age_max === 45 && d0.gender === 'female' && d0.advantage === false && d0.end_date === iso(-10) && d0.daily_budget === 150 && d0.countries[0] === 'TR' && d0.goal === 'Sitede dönüşüm' && d0.attribution === '7 gün tıklama + 1 gün görüntüleme' && Array.isArray(d0.audiences) && d0.can_write === true);
+  const audId = Object.keys(mock.state.audiences)[0];
+  mock.writes.length = 0;
+  const e1 = await a('PATCH', '/meta/nodes/' + eSet.id, { end_date: '', targeting: { age_min: 30, age_max: 50, gender: 'all', advantage: false, include: [audId], exclude: [], interests: [{ id: '6003107902433', name: 'Çorap' }] } });
+  const w1 = mock.writes.find((q) => q.targeting), d1 = (await a('GET', '/meta/nodes/' + eSet.id + '/detail')).body.detail;
+  ok('reklam seti hedeflemesi Meta\'ya yazılır', e1.status === 200 && w1.targeting.age_min === 30 && w1.targeting.age_max === 50 && !w1.targeting.genders && w1.targeting.custom_audiences[0].id === audId && w1.targeting.flexible_spec[0].interests[0].name === 'Çorap' && w1.end_time === '0'
+    && w1.targeting.geo_locations.countries[0] === 'TR' && d1.end_date === '' && d1.include[0].id === audId && d1.interests.length === 1 && d1.gender === 'all');
+  ok('Advantage+ açılınca üst yaş kalkar', (await a('PATCH', '/meta/nodes/' + eSet.id, { targeting: { advantage: true, age_min: 30 } })).status === 400 && (await a('PATCH', '/meta/nodes/' + eSet.id, { targeting: { advantage: true, age_min: 22 } })).status === 200 && mock.state.adsets[eSet.external_id || Object.keys(mock.state.adsets).find((k) => mock.state.adsets[k].name === eSet.name)].targeting.age_max === undefined);
+  ok('hedefleme doğrulaması', (await a('PATCH', '/meta/nodes/' + eSet.id, { targeting: { include: ['99999999999'] } })).status === 400 && (await a('PATCH', '/meta/nodes/' + eSet.id, { end_date: iso(1) })).status === 400 && (await a('PATCH', '/meta/nodes/' + eSet.id, { targeting: { age_min: 12 } })).status === 400
+    && (await b('GET', '/meta/nodes/' + eSet.id + '/detail')).status === 404 && (await b('PATCH', '/meta/nodes/' + eSet.id, { targeting: { age_min: 20 } })).status === 404);
+  const a0 = (await a('GET', '/meta/nodes/' + eAd.id + '/detail')).body.detail;
+  ok('reklam içeriği okunur', a0.level === 'ad' && a0.editable && a0.kind === 'image' && a0.text === 'Yeni sezon' && a0.headline === 'Çoraplar' && a0.link === 'https://ornek.com/urun' && a0.cta === 'SHOP_NOW' && /kucuk\.jpg$/.test(a0.thumb));
+  const crBefore = mock.created.filter((q) => q.kind === 'adcreatives').length; mock.writes.length = 0;
+  const e2 = await a('PATCH', '/meta/nodes/' + eAd.id, { creative: { text: 'Kış indirimi', headline: 'Yeni başlık', description: 'Kargo bedava', link: 'https://ornek.com/kis', cta: 'ORDER_NOW' } });
+  const newCr = mock.created.filter((q) => q.kind === 'adcreatives').pop(), nld = JSON.parse(newCr.body.object_story_spec).link_data, a1 = (await a('GET', '/meta/nodes/' + eAd.id + '/detail')).body.detail;
+  ok('reklam metni yeni kreatifle değişir', e2.status === 200 && mock.created.filter((q) => q.kind === 'adcreatives').length === crBefore + 1 && nld.message === 'Kış indirimi' && nld.name === 'Yeni başlık' && nld.description === 'Kargo bedava' && nld.link === 'https://ornek.com/kis' && nld.call_to_action.type === 'ORDER_NOW' && nld.call_to_action.value.link === 'https://ornek.com/kis'
+    && /^h/.test(nld.image_hash) && mock.writes.some((q) => q.creative === newCr.id) && a1.text === 'Kış indirimi' && a1.cta === 'ORDER_NOW');
+  ok('reklam düzenleme doğrulaması', (await a('PATCH', '/meta/nodes/' + eAd.id, { creative: { text: '' } })).status === 400 && (await a('PATCH', '/meta/nodes/' + eAd.id, { creative: { link: 'javascript:alert(1)' } })).status === 400 && (await a('PATCH', '/meta/nodes/' + eAd.id, { creative: { cta: 'HACK' } })).status === 400);
+  mock.created.length = 0; await a('POST', '/meta/publish', { ...pub, name: 'Gönderili', image: '', source: 'post_fb', post_id: 'p1_100' }); await a('POST', '/meta/sync');
+  const pAd = (await a('GET', '/meta/nodes?level=ad')).body.nodes.find((q) => q.name === 'Gönderili · reklam'), pd = (await a('GET', '/meta/nodes/' + pAd.id + '/detail')).body.detail;
+  ok('gönderi reklamının metni değiştirilemez', pd.editable === false && pd.kind === 'post' && /gönderi/.test(pd.reason) && (await a('PATCH', '/meta/nodes/' + pAd.id, { creative: { text: 'x' } })).status === 409);
   // --- Manuel yükleme: çoklu görsel (dönen kart) ve video ---
   const ih1 = await a('POST', '/meta/image', { image: img }), ih2 = await a('POST', '/meta/image', { image: img });
   ok('görsel ayrı yüklenir', ih1.status === 200 && /^h/.test(ih1.body.hash) && ih2.body.hash !== ih1.body.hash && (await a('POST', '/meta/image', { image: 'data:text/html;base64,AAAA' })).status === 400 && (await b('POST', '/meta/image', { image: img })).status === 409);

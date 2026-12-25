@@ -277,6 +277,79 @@ async function publishWizard(ms) {
 }
 
 // ---------- Panel ekranları ----------
+// ---------- Reklam seti ve reklam düzenleme ekranı ----------
+// Değerler Meta'dan okunur; kaydedince yalnızca değişen alanlar Meta'ya yazılır.
+async function nodeEdit(A) {
+  const E = A.edit, close = () => { A.edit = A.editData = null; };
+  let D;
+  try { D = A.editData && A.editData.id === E.id ? A.editData : (A.editData = Object.assign((await api('GET', '/meta/nodes/' + E.id + '/detail')).detail, { v: {}, found: [] })); } catch (e) { close(); throw e; }
+  const v = D.v, fd = () => new FormData(app.querySelector('form.f')), grab = () => { const f = app.querySelector('form.f'); if (!f) return; const d = fd(); Object.assign(v, Object.fromEntries(d)); for (const k of ['inc', 'exc', 'ints']) if (f.querySelector(`[name=${k}]`)) v[k] = d.getAll(k); };
+  const val = (k, d) => (v[k] !== undefined ? v[k] : d);
+  const top = `<div class="crumbs">${btn('← Listeye dön', () => { close(); render(); }, 'ghost sm')}</div>`;
+  const save = (title, warn, body) => modal(title, [], 'Meta\'ya kaydet', async () => { await api('PATCH', '/meta/nodes/' + E.id, body); close(); toast('Değişiklikler Meta\'ya kaydedildi.'); }, warn);
+  if (!D.can_write) return top + box({ title: D.name, body: note('Bu bağlantıda yönetme izni yok; düzenleme için Entegrasyon ekranından yönetme izniyle yeniden bağlan.', 'warn') });
+  if (D.level === 'adset') {
+    const auds = [...new Map(D.audiences.concat(D.include, D.exclude).map((a) => [a.id, a])).values()].map((a) => [a.id, a.name || a.id]);
+    const ints = D.ints || (D.ints = D.interests.slice());
+    const intBox = D.complex ? note('Bu reklam setinde ilgi alanı dışında ayrıntılı hedefleme (davranış, demografi ya da birden çok grup) var. Panel bunları değiştirmez, olduğu gibi korur; değiştirmek için Meta Reklam Yöneticisi\'ni kullan.', 'info')
+      : `<fieldset class="field"><legend>İlgi alanları (işareti kaldırılan çıkarılır)</legend>${ints.length ? `<div class="choices">${ints.map((i) => `<label><input type="checkbox" name="ints" value="${esc(i.id)}"${(v.ints ? v.ints.includes(i.id) : true) ? ' checked' : ''}><span>${esc(i.name)}</span></label>`).join('')}</div>` : '<span class="small muted">İlgi alanı seçili değil.</span>'}
+        <div class="search"><input type="search" name="iq" aria-label="İlgi alanı ara" placeholder="İlgi alanı ara: çorap, moda, spor…" value="${esc(val('iq', ''))}"><button type="button" class="btn sm" ${on(async () => { grab(); const q = (v.iq || '').trim(); if (q.length < 2) return toast('Aramak için en az 2 harf yaz.', true); D.found = (await api('GET', '/meta/interests?q=' + encodeURIComponent(q))).interests; if (!D.found.length) toast('Bu aramada ilgi alanı bulunamadı.', true); render(); })}>Ara</button></div>
+        ${D.found.length ? `<div class="rowact">${D.found.filter((f) => !ints.some((i) => i.id === f.id)).slice(0, 12).map((f) => btn('+ ' + f.name, () => { grab(); ints.push({ id: f.id, name: f.name }); if (v.ints) v.ints.push(f.id); render(); }, 'ghost sm')).join('')}</div>` : ''}</fieldset>`;
+    const F = [{ name: 'name', label: 'Reklam seti adı', value: val('name', D.name) }]
+      .concat(D.daily_budget != null ? [{ name: 'daily_budget', label: 'Günlük bütçe (₺)', type: 'number', value: val('daily_budget', D.daily_budget) }] : [])
+      .concat([{ name: 'end_date', label: 'Bitiş tarihi (boş bırakılırsa süresiz)', type: 'date', value: val('end_date', D.end_date), required: false },
+        { name: 'advantage', label: 'Advantage+ kitle (Meta kitleyi kendisi genişletir)', type: 'radio', value: val('advantage', D.advantage ? 'on' : 'off'), opts: [['on', 'Açık'], ['off', 'Kapalı, yaş aralığına sadık kal']] },
+        { name: 'age_min', label: 'En düşük yaş', type: 'number', value: val('age_min', D.age_min) },
+        { name: 'age_max', label: 'En yüksek yaş (Advantage+ açıkken dikkate alınmaz)', type: 'number', value: val('age_max', D.age_max) },
+        { name: 'gender', label: 'Cinsiyet', type: 'radio', value: val('gender', D.gender), opts: [['all', 'Hepsi'], ['female', 'Kadın'], ['male', 'Erkek']] }])
+      .concat(auds.length ? [{ name: 'inc', label: 'Dahil edilen kitleler (yalnızca bu kitlelere gösterilir)', type: 'check', value: v.inc || D.include.map((a) => a.id), opts: auds },
+        { name: 'exc', label: 'Hariç tutulan kitleler', type: 'check', value: v.exc || D.exclude.map((a) => a.id), opts: auds }] : []);
+    const submit = () => {
+      grab();
+      const lo = Number(v.age_min), hi = Number(v.age_max), adv = v.advantage === 'on';
+      if (!(lo >= 18) || !(hi <= 65) || lo > hi) return toast('Yaş aralığı 18 ile 65 arasında olmalı.', true);
+      if (adv && lo > 25) return toast('Advantage+ kitle açıkken en düşük yaş 25\'ten büyük olamaz.', true);
+      const same = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort()), body = {}, T = {}, inc = v.inc || D.include.map((a) => a.id), exc = v.exc || D.exclude.map((a) => a.id), keep = D.complex ? null : ints.filter((i) => (v.ints || ints.map((x) => x.id)).includes(i.id));
+      if ((v.name || '').trim() && v.name.trim() !== D.name) body.name = v.name.trim();
+      if (D.daily_budget != null && Number(v.daily_budget) !== D.daily_budget) body.daily_budget = Number(v.daily_budget);
+      if ((v.end_date || '') !== D.end_date) body.end_date = v.end_date || '';
+      if (adv !== D.advantage || lo !== D.age_min || (!adv && hi !== D.age_max)) Object.assign(T, { advantage: adv, age_min: lo, age_max: hi });
+      if (v.gender !== D.gender) T.gender = v.gender;
+      if (inc.some((x) => exc.includes(x))) return toast('Aynı kitle hem dahil hem hariç olamaz.', true);
+      if (!same(inc, D.include.map((a) => a.id))) T.include = inc;
+      if (!same(exc, D.exclude.map((a) => a.id))) T.exclude = exc;
+      if (keep && !same(keep.map((i) => i.id), D.interests.map((i) => i.id))) T.interests = keep;
+      if (Object.keys(T).length) body.targeting = T;
+      if (!Object.keys(body).length) return toast('Değişiklik yok.', true);
+      save('Reklam seti güncellensin mi?', '"' + D.name + '" Meta\'da hemen güncellenir.' + (body.targeting ? ' Yayındaki reklam setinde hedefleme değişikliği Meta\'nın öğrenme sürecini yeniden başlatabilir.' : ''), body);
+    };
+    const info = [['Optimizasyon', D.goal], ['İlişkilendirme', D.attribution], ['Konum', (D.countries.join(', ') || '–') + (D.other_geo ? ' ve bölge/şehir seçimleri' : '')], ['Yerleşim', D.manual_placements ? 'Elle seçilmiş' : 'Otomatik']].filter((x) => x[1]);
+    return top + box({ title: 'Reklam setini düzenle', desc: D.name, body: form(F, 'Kaydet', submit, intBox) + `<p class="small muted">${info.map((x) => '<b>' + esc(x[0]) + ':</b> ' + esc(x[1])).join(' · ')}. Bu alanlar panelden değiştirilmez ve kaydederken olduğu gibi korunur.</p>` });
+  }
+  const thumb = D.thumb ? `<img class="pubprev" alt="Reklamın görseli" referrerpolicy="no-referrer" src="${esc(D.thumb)}">` : '';
+  const KIND = { image: 'Tek görsel', carousel: 'Çoklu görsel', video: 'Video', catalog: 'Katalog', post: 'Mevcut gönderi' }[D.kind];
+  const F = [{ name: 'name', label: 'Reklam adı', value: val('name', D.name) }].concat(!D.editable ? [] : [
+    { name: 'text', label: 'Reklam metni', type: 'area', value: val('text', D.text) },
+    { name: 'headline', label: 'Başlık', value: val('headline', D.headline), required: false },
+    { name: 'description', label: 'Açıklama (isteğe bağlı)', value: val('description', D.description), required: false },
+  ], D.editable && !D.messaging ? [
+    { name: 'link', label: 'Site adresi', type: 'url', value: val('link', D.link) },
+    { name: 'cta', label: 'Düğme', type: 'select', value: val('cta', D.cta), opts: Object.entries(PUB_CTAS).concat(D.cta && !PUB_CTAS[D.cta] ? [[D.cta, D.cta]] : []) },
+  ] : []);
+  const submit = (vals) => {
+    Object.assign(v, vals);
+    const body = {}, C = {};
+    if ((v.name || '').trim() && v.name.trim() !== D.name) body.name = v.name.trim();
+    if (D.editable) for (const k of ['text', 'headline', 'description', 'link', 'cta']) if (v[k] !== undefined && String(v[k]).trim() !== D[k]) C[k] = String(v[k]).trim();
+    if (C.cta && !PUB_CTAS[C.cta]) delete C.cta;
+    if (Object.keys(C).length) body.creative = C;
+    if (!Object.keys(body).length) return toast('Değişiklik yok.', true);
+    save('Reklam güncellensin mi?', '"' + D.name + '" Meta\'da hemen güncellenir.' + (body.creative ? ' İçerik değişince Meta reklamı yeniden incelemeye alır; eski reklamdaki beğeni ve yorumlar yeni içeriğe taşınmaz.' : ''), body);
+  };
+  return top + box({ title: 'Reklamı düzenle', desc: D.name + ' · ' + KIND, body: (D.editable ? '' : note(D.reason, 'info')) + thumb + form(F, 'Kaydet', submit) +
+    (D.editable ? `<p class="small muted">Görsel ya da video buradan değiştirilmez; aynı medya korunur. ${D.messaging ? 'Mesaj reklamında düğme ve hedef sabittir. ' : ''}${D.kind === 'carousel' ? 'Kartların kendi başlıkları ve adresleri korunur. ' : ''}Yeni medya için yeni bir reklam oluştur.</p>` : '') });
+}
+
 const SCREENS = {
   async home() {
     const d = await api('GET', '/overview?' + rangeQ()), c = d.campaigns;
@@ -307,6 +380,7 @@ const SCREENS = {
 
   async ads() {
     const A = S.ads || (S.ads = { q: '', sort: 'spend', dir: -1, camp: null, adset: null });
+    if (A.edit) return nodeEdit(A);
     const ov = await api('GET', '/overview?' + rangeQ()), all = ov.campaigns.filter((q) => q.platform === S.plat);
     const isMeta = (q) => q.source === 'meta', owner = S.me.role === 'owner';
     const platSeg = seg('Platform', ['Meta', 'Google'], S.plat, (o) => { S.plat = o; A.camp = A.adset = null; render(); }, ['TikTok']);
@@ -327,7 +401,7 @@ const SCREENS = {
     const bud = (q) => (node ? (q.daily_budget > 0 ? tl(q.daily_budget) + '<small>günlük</small>' : '<small>' + (q.level === 'ad' ? '–' : 'kampanyada') + '</small>') : tl(q.daily_budget || q.adset_budget || 0) + `<small>${!q.daily_budget && q.adset_budget ? 'reklam setlerinde' : 'günlük'}</small>`);
     const pct = (a, b) => (b ? '%' + ((a / b) * 100).toFixed(2).replace('.', ',') : '–'), money = (v) => (v ? v.toFixed(2).replace('.', ',') + ' ₺' : '–');
     const actions = (q) => (!canEdit(q) ? tag('Salt okunur', 'info')
-      : (q.daily_budget > 0 ? btn('Bütçe', () => budget(q), 'ghost sm') : '') + (q.status === 'draft' || !live(q) || owner ? `<button type="button" class="icon danger" aria-label="${esc(q.name)} sil" ${on(() => remove(q))}>🗑</button>` : ''));
+      : (node && canEdit(q) ? btn('Düzenle', () => { A.edit = q; A.editData = null; render(); }, 'ghost sm') : '') + (q.daily_budget > 0 ? btn('Bütçe', () => budget(q), 'ghost sm') : '') + (q.status === 'draft' || !live(q) || owner ? `<button type="button" class="icon danger" aria-label="${esc(q.name)} sil" ${on(() => remove(q))}>🗑</button>` : ''));
     // Erişim tekil kişi sayısıdır, günler toplanarak bulunamaz; seçili dönem için Meta'dan ayrıca istenir.
     const reach = S.plat === 'Meta' && all.some(isMeta) ? (await api('GET', '/meta/reach?level=' + (node ? kind : 'campaign') + '&' + rangeQ()).catch(() => ({ reach: {} }))).reach : {};
     const rc = (q) => (live(q) && reach[q.id]) || null;

@@ -45,12 +45,21 @@ export function startMock({ secret = 'sir', port = 0 } = {}) {
     // Kampanya güncelleme: POST /{kampanya-id}
     const cid = p.replace('/v27.0/', '');
     const target = state.campaigns[cid] || state.adsets[cid] || state.ads[cid];
+    // Düzenleme ekranı: reklam setinin hedeflemesi ya da reklamın kreatifi tek kayıt olarak okunur.
+    if (q.method === 'GET' && target && /targeting|creative/.test(g('fields') || '')) {
+      if (state.adsets[cid]) return j({ id: cid, name: target.name, effective_status: target.effective_status, daily_budget: target.daily_budget, optimization_goal: target.optimization_goal || 'OFFSITE_CONVERSIONS', ...(target.end_time ? { end_time: target.end_time } : {}), ...(target.attribution_spec ? { attribution_spec: target.attribution_spec } : {}), targeting: target.targeting || { geo_locations: { countries: ['TR'] }, age_min: 18, age_max: 65 } });
+      const made = created.find((x) => x.kind === 'adcreatives' && x.id === target.creative_id), cb = made ? made.body : null;
+      return j({ id: cid, name: target.name, effective_status: target.effective_status, creative: cb ? { id: made.id, thumbnail_url: base + '/kucuk.jpg', ...(cb.object_story_spec ? { object_story_spec: JSON.parse(cb.object_story_spec) } : {}), ...(cb.object_story_id ? { object_story_id: cb.object_story_id } : {}), ...(cb.product_set_id ? { product_set_id: cb.product_set_id } : {}) } : { id: 'cr0', object_story_id: 'p1_1' } });
+    }
     if (q.method === 'POST' && target) {
       if (!state.perms.includes('ads_management')) return j({ error: { message: '(#200) Requires ads_management permission', code: 200 } }, 403);
       if (state.fail) return j({ error: { message: 'Invalid parameter', error_user_msg: 'Bütçe izin verilen en düşük tutarın altında.', code: 100 } }, 400);
       const w = { id: cid }; if (form.get('status')) { target.effective_status = form.get('status'); w.status = form.get('status'); }
       if (form.get('name')) { target.name = form.get('name'); w.name = form.get('name'); }
       if (form.get('daily_budget')) { target.daily_budget = form.get('daily_budget'); w.daily_budget = form.get('daily_budget'); }
+      if (form.get('targeting')) { target.targeting = JSON.parse(form.get('targeting')); w.targeting = target.targeting; }
+      if (form.get('end_time') !== null) { if (form.get('end_time') === '0') delete target.end_time; else target.end_time = form.get('end_time'); w.end_time = form.get('end_time'); }
+      if (form.get('creative')) { target.creative_id = JSON.parse(form.get('creative')).creative_id; w.creative = target.creative_id; }
       writes.push(w); return j({ success: true });
     }
     // Yayınlama: yeni kampanya, reklam seti, görsel, kreatif, reklam
@@ -98,8 +107,8 @@ export function startMock({ secret = 'sir', port = 0 } = {}) {
       if (kind === 'adsets' && state.noAttribution && body.attribution_spec) { state.attributionRejected = (state.attributionRejected || 0) + 1; return j({ error: { message: 'Invalid attribution_spec for this account', code: 100 } }, 400); }
       const id = 'n' + (++state.seq); created.push({ kind, id, body });
       if (kind === 'campaigns') state.campaigns[id] = { name: body.name, objective: body.objective, effective_status: body.status, ...(body.daily_budget ? { daily_budget: body.daily_budget } : {}) };
-      if (kind === 'adsets') state.adsets[id] = { name: body.name, campaign_id: body.campaign_id, effective_status: body.status, ...(body.daily_budget ? { daily_budget: body.daily_budget } : {}) };
-      if (kind === 'ads') state.ads[id] = { name: body.name, adset_id: body.adset_id, campaign_id: state.adsets[body.adset_id].campaign_id, effective_status: body.status };
+      if (kind === 'adsets') state.adsets[id] = { name: body.name, campaign_id: body.campaign_id, effective_status: body.status, optimization_goal: body.optimization_goal, ...(body.daily_budget ? { daily_budget: body.daily_budget } : {}), ...(body.targeting ? { targeting: JSON.parse(body.targeting) } : {}), ...(body.end_time ? { end_time: body.end_time } : {}), ...(body.attribution_spec ? { attribution_spec: JSON.parse(body.attribution_spec) } : {}) };
+      if (kind === 'ads') state.ads[id] = { name: body.name, adset_id: body.adset_id, campaign_id: state.adsets[body.adset_id].campaign_id, effective_status: body.status, creative_id: body.creative ? JSON.parse(body.creative).creative_id : null };
       if (kind === 'adimages') return j({ images: { bytes: { hash: 'h' + id } } });
       return j({ id });
     }

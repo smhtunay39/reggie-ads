@@ -781,6 +781,97 @@ r.get('/nodes', (req, res) => {
 });
 
 // Reklam seti ya da reklamda aç/kapa; reklam setinde günlük bütçe. Önce Meta'ya yazılır.
+// ---------- Reklam seti ve reklam içeriğini düzenleme ----------
+// Değerler her açılışta Meta'dan okunur; panelde tutulan kopya yalnızca liste içindir.
+const SET_FIELDS = 'name,effective_status,daily_budget,end_time,optimization_goal,destination_type,attribution_spec,targeting';
+const AD_FIELDS = 'name,effective_status,creative{id,object_story_spec,object_story_id,effective_object_story_id,product_set_id,thumbnail_url,image_url,asset_feed_spec}';
+const GOAL_TR = { OFFSITE_CONVERSIONS: 'Sitede dönüşüm', LINK_CLICKS: 'Bağlantı tıklaması', LANDING_PAGE_VIEWS: 'Açılış sayfası görüntüleme', REACH: 'Erişim', IMPRESSIONS: 'Gösterim', POST_ENGAGEMENT: 'Gönderi etkileşimi', CONVERSATIONS: 'Yazışma', THRUPLAY: 'Video izleme', VALUE: 'Dönüşüm değeri', LEAD_GENERATION: 'Potansiyel müşteri', PROFILE_VISIT: 'Profil ziyareti' };
+function setView(x) {
+  const t = x.targeting || {}, g = t.genders || [], flex = Array.isArray(t.flexible_spec) ? t.flexible_spec : [];
+  // İlgi alanı dışında ayrıntılı hedefleme (davranış, demografi) ya da birden çok grup varsa panel onları değiştirmez, olduğu gibi korur.
+  const complex = flex.length > 1 || flex.some((f) => Object.keys(f).some((k) => k !== 'interests')) || !!t.exclusions;
+  const attr = (x.attribution_spec || []).map((a) => a.window_days + ' gün ' + ({ CLICK_THROUGH: 'tıklama', VIEW_THROUGH: 'görüntüleme', ENGAGED_VIDEO_VIEW: 'etkileşimli izleme' }[a.event_type] || a.event_type)).join(' + ');
+  const geo = t.geo_locations || {};
+  return { level: 'adset', name: x.name || '', daily_budget: x.daily_budget ? Number(x.daily_budget) / 100 : null, end_date: x.end_time ? new Date(Date.parse(String(x.end_time).replace(/([+-]\d{2})(\d{2})$/, '$1:$2'))).toLocaleDateString('en-CA', { timeZone: process.env.PANEL_TZ || 'Europe/Istanbul' }) : '',
+    goal: GOAL_TR[x.optimization_goal] || x.optimization_goal || '', attribution: attr, advantage: !!(t.targeting_automation && Number(t.targeting_automation.advantage_audience)), age_min: t.age_min || 18, age_max: t.age_max || 65,
+    gender: g.length === 1 ? (Number(g[0]) === 1 ? 'male' : 'female') : 'all', countries: geo.countries || [], other_geo: ['regions', 'cities', 'zips', 'custom_locations', 'geo_markets'].some((k) => (geo[k] || []).length > 0),
+    include: (t.custom_audiences || []).map((a) => ({ id: String(a.id), name: a.name || '' })), exclude: (t.excluded_custom_audiences || []).map((a) => ({ id: String(a.id), name: a.name || '' })),
+    interests: flex.flatMap((f) => f.interests || []).map((i) => ({ id: String(i.id), name: i.name || '' })), complex, manual_placements: !!(t.publisher_platforms || []).length };
+}
+function adView(x) {
+  const cr = x.creative || {}, sp = cr.object_story_spec || {}, ld = sp.link_data, vd = sp.video_data, td = sp.template_data, d = td || ld || vd || {}, act = d.call_to_action || {};
+  const kind = td ? 'catalog' : vd ? 'video' : ld ? (ld.child_attachments ? 'carousel' : 'image') : 'post';
+  const editable = kind !== 'post' && !cr.asset_feed_spec;
+  return { level: 'ad', name: x.name || '', kind, editable, thumb: cr.thumbnail_url || cr.image_url || '',
+    reason: editable ? '' : cr.asset_feed_spec ? 'Bu reklam Meta\'nın dinamik kreatif özelliğiyle kurulmuş; metinleri Meta Reklam Yöneticisi\'nden değiştirilebilir.' : 'Bu reklam mevcut bir gönderiyi kullanıyor; metni ve bağlantısı gönderinin kendisinden gelir, reklamdan değiştirilemez.',
+    text: d.message || '', headline: (vd ? vd.title : d.name) || '', description: (vd ? vd.link_description : d.description) || '', link: vd ? ((act.value || {}).link || '') : (d.link || ''), cta: act.type || '',
+    messaging: !!(act.value && act.value.app_destination) };
+}
+const nodeOf = (req) => {
+  const n = db.prepare('SELECT * FROM meta_nodes WHERE id = ? AND business_id = ?').get(Number(req.params.id), req.business.id) || fail(404, 'Kayıt bulunamadı.'), c = conn(req.business.id);
+  if (!c || !c.account_id || !n.external_id) fail(409, 'Önce Meta hesabını bağla.');
+  return { n, c, token: open(c.token_enc) };
+};
+r.get('/nodes/:id/detail', wrap(async (req, res) => {
+  const { n, c, token } = nodeOf(req), x = await graph('/' + n.external_id, { fields: n.level === 'adset' ? SET_FIELDS : AD_FIELDS }, token);
+  const out = n.level === 'adset' ? setView(x) : adView(x);
+  if (n.level === 'adset') { try { out.audiences = (await listAudiences(c)).map((a) => ({ id: a.id, name: a.name })); } catch { out.audiences = []; } }
+  res.json({ detail: Object.assign(out, { id: n.id, can_write: canWrite(c) }) });
+}));
+// Reklam seti: bitiş tarihi ve hedefleme. Meta'daki hedefleme okunur, yalnızca panelin yönettiği alanlar değiştirilir, gerisi (konum, yerleşim vb.) korunur.
+async function editAdset(req, n, c, token, b) {
+  const params = {}, done = [];
+  if (b.end_date !== undefined) {
+    if (b.end_date === '' || b.end_date === null) params.end_time = '0';
+    else { if (!/^\d{4}-\d{2}-\d{2}$/.test(b.end_date) || b.end_date <= dayOf(0)) fail(400, 'Bitiş tarihi bugünden sonra olmalı.'); params.end_time = b.end_date + 'T23:59:00+0300'; }
+    done.push('bitiş');
+  }
+  const T = b.targeting;
+  if (T && typeof T === 'object') {
+    const cur = await graph('/' + n.external_id, { fields: 'targeting' }, token), t = JSON.parse(JSON.stringify(cur.targeting || {})), was = setView(cur);
+    const adv = T.advantage !== undefined ? !!T.advantage && T.advantage !== 'off' : was.advantage, lo = Math.round(Number(T.age_min !== undefined ? T.age_min : was.age_min)), hi = Math.round(Number(T.age_max !== undefined ? T.age_max : was.age_max));
+    if (!(lo >= 18) || !(hi <= 65) || lo > hi) fail(400, 'Yaş aralığı 18 ile 65 arasında olmalı.');
+    if (adv && lo > 25) fail(400, 'Advantage+ kitle açıkken en düşük yaş 25\'ten büyük olamaz. Yaşı düşür ya da Advantage+ kitleyi kapat.');
+    t.age_min = lo; if (adv) delete t.age_max; else t.age_max = hi;
+    t.targeting_automation = Object.assign({}, t.targeting_automation, { advantage_audience: adv ? 1 : 0 });
+    if (T.gender !== undefined) { const g = { male: [1], female: [2] }[T.gender]; if (g) t.genders = g; else delete t.genders; }
+    if (T.include !== undefined || T.exclude !== undefined) {
+      const mine = new Set((await listAudiences(c)).map((a) => a.id)), pick = (list) => ids(list).map((id) => (mine.has(id) ? { id } : fail(400, 'Seçilen kitlelerden biri bu reklam hesabında yok.')));
+      if (T.include !== undefined) { const v = pick(T.include); if (v.length) t.custom_audiences = v; else delete t.custom_audiences; }
+      if (T.exclude !== undefined) { const v = pick(T.exclude); if (v.length) t.excluded_custom_audiences = v; else delete t.excluded_custom_audiences; }
+    }
+    if (T.interests !== undefined) {
+      if (was.complex) fail(409, 'Bu reklam setinde panelin yönetmediği ayrıntılı hedefleme var; ilgi alanlarını Meta Reklam Yöneticisi\'nden değiştir.');
+      const v = (Array.isArray(T.interests) ? T.interests : []).filter((x) => x && /^\d{5,25}$/.test(String(x.id))).slice(0, 25).map((x) => ({ id: String(x.id), name: str(x.name, 80) }));
+      if (v.length) t.flexible_spec = [{ interests: v }]; else delete t.flexible_spec;
+    }
+    params.targeting = JSON.stringify(t); done.push('hedefleme');
+  }
+  return { params, done };
+}
+// Reklam: Meta'da kreatif değiştirilemez; aynı görselle yeni bir kreatif oluşturulur ve reklam ona bağlanır.
+async function editAd(n, c, token, b) {
+  const x = await graph('/' + n.external_id, { fields: AD_FIELDS }, token), v = adView(x);
+  if (!v.editable) fail(409, v.reason);
+  const cr = x.creative, sp = JSON.parse(JSON.stringify(cr.object_story_spec)), d = sp.template_data || sp.link_data || sp.video_data, isVideo = !!sp.video_data && !sp.template_data && !sp.link_data;
+  const text = b.text !== undefined ? str(b.text, 2000) : v.text, headline = b.headline !== undefined ? str(b.headline, 100) : v.headline, description = b.description !== undefined ? str(b.description, 100) : v.description;
+  if (!text) fail(400, 'Reklam metnini yaz.');
+  d.message = text;
+  const put = (k, val) => { if (val) d[k] = val; else delete d[k]; };
+  put(isVideo ? 'title' : 'name', headline); put(isVideo ? 'link_description' : 'description', description);
+  if (!v.messaging) {
+    let link = v.link;
+    if (b.link !== undefined) { let u; try { u = new URL(str(b.link, 500)); } catch { fail(400, 'Geçerli bir site adresi yaz (https:// ile).'); } if (!['http:', 'https:'].includes(u.protocol)) fail(400, 'Site adresi http ya da https ile başlamalı.'); link = u.href; }
+    const cta = b.cta !== undefined ? (CTAS.includes(b.cta) ? b.cta : fail(400, 'Geçersiz düğme.')) : v.cta;
+    if (!isVideo) d.link = link;
+    if (cta) d.call_to_action = { type: cta, value: { link } };
+  }
+  // Meta okurken aynı görseli iki alanda birden döndürebilir; oluştururken yalnızca biri kabul edilir.
+  if (d.image_hash) { delete d.image_url; delete d.picture; }
+  const made = await graphPost('/act_' + c.account_id + '/adcreatives', Object.assign({ object_story_spec: JSON.stringify(sp) }, cr.product_set_id ? { product_set_id: String(cr.product_set_id) } : {}), token);
+  await graphPost('/' + n.external_id, { creative: JSON.stringify({ creative_id: made.id }) }, token);
+}
+
 r.patch('/nodes/:id', requireWritable, wrap(async (req, res) => {
   const n = db.prepare('SELECT * FROM meta_nodes WHERE id = ? AND business_id = ?').get(Number(req.params.id), req.business.id) || fail(404, 'Kayıt bulunamadı.');
   const c = conn(req.business.id);
@@ -797,9 +888,14 @@ r.patch('/nodes/:id', requireWritable, wrap(async (req, res) => {
     params.daily_budget = String(Math.round(b * 100)); local.daily_budget = b;
   }
   if (req.body.name !== undefined) { const nm = str(req.body.name, 160) || fail(400, 'İsim boş olamaz.'); params.name = nm; local.name = nm; }
-  if (!Object.keys(params).length) fail(400, 'Değişiklik yok.');
-  await graphPost('/' + n.external_id, params, open(c.token_enc));
-  for (const [k, v] of Object.entries(local)) db.prepare(`UPDATE meta_nodes SET ${{ status: 'status', daily_budget: 'daily_budget', name: 'name' }[k]} = ? WHERE id = ?`).run(v, n.id);
+  const extra = [];
+  if (n.level === 'adset' && (req.body.end_date !== undefined || req.body.targeting)) { const e = await editAdset(req, n, c, open(c.token_enc), req.body); Object.assign(params, e.params); extra.push(...e.done); }
+  const creative = n.level === 'ad' && req.body.creative && typeof req.body.creative === 'object' ? req.body.creative : null;
+  if (!Object.keys(params).length && !creative) fail(400, 'Değişiklik yok.');
+  if (Object.keys(params).length) await graphPost('/' + n.external_id, params, open(c.token_enc));
+  if (creative) { await editAd(n, c, open(c.token_enc), creative); extra.push('kreatif'); }
+  if (extra.length) local.degisen = extra.join(', ');
+  for (const [k, v] of Object.entries(local)) if (k !== 'degisen') db.prepare(`UPDATE meta_nodes SET ${{ status: 'status', daily_budget: 'daily_budget', name: 'name' }[k]} = ? WHERE id = ?`).run(v, n.id);
   audit(req.user.id, req.business.id, 'meta_' + n.level + '_degistir', n.name + ': ' + JSON.stringify(local));
   res.json({ ok: true });
 }));
