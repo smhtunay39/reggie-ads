@@ -25,6 +25,7 @@ app.use('/api/meta/image', express.json({ limit: '1mb' }));
 // Video parçaları ham bayt olarak gelir.
 app.use('/api/meta/video', express.raw({ type: 'application/octet-stream', limit: '800kb' }));
 app.use('/api/studio/logo', express.json({ limit: '1mb' }));
+app.use('/api/studio/images', express.json({ limit: '2mb' }));
 // Meta'nın tasarımlı katalog beslemesini ve görsellerini okuduğu herkese açık adresler (oturum gerektirmez).
 app.use('/d', design.pub);
 app.use(express.json({ limit: '100kb' }));

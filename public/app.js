@@ -703,7 +703,7 @@ const SCREENS = {
     if (S.ed) {
       const ed = S.ed, sample = (await api('GET', '/catalog/products')).products.slice().sort((x, y) => (y.sale_price ? 1 : 0) - (x.sale_price ? 1 : 0))[0];
       const leave = () => { S.ed = null; render(); };
-      S.afterRender = () => mountEditor(document.getElementById('editor'), { name: ed.name, spec: ed.spec, sample, logoUrl: z.logo ? '/api/studio/logo.png?v=' + encodeURIComponent(z.logoAt) : '', toast,
+      S.afterRender = () => mountEditor(document.getElementById('editor'), { name: ed.name, spec: ed.spec, sample, logoUrl: z.logo ? '/api/studio/logo.png?v=' + encodeURIComponent(z.logoAt) : '', images: (z.images || []).map((im) => ({ id: im.id, name: im.name, url: '/api/studio/image/' + im.id + '.png?v=' + encodeURIComponent(im.at) })), toast,
         onBack: leave, askLeave: () => modal('Kaydedilmemiş değişiklikler', [], 'Kaydetmeden çık', async () => { S.ed = null; }, 'Şablondaki değişiklikler kaydedilmedi. Çıkarsan kaybolur.'),
         preview: async (spec) => { const r = await fetch('/api/studio/preview', { method: 'POST', headers: { 'content-type': 'application/json', 'x-requested-with': 'panel' }, body: JSON.stringify({ spec }) }); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Önizleme üretilemedi.'); return URL.createObjectURL(await r.blob()); },
         onSave: async (name, spec) => { const r = ed.id ? await api('PUT', '/studio/templates/' + ed.id, { name, spec }) : await api('POST', '/studio/templates', { name, spec }); S.dz = { tpl: ed.id || r.id, set: '' }; S.ed = null; toast('Şablon kaydedildi.'); await render(); } });
@@ -717,8 +717,25 @@ const SCREENS = {
         im.onload = () => { const k = Math.min(1, 600 / Math.max(im.width, im.height)), cv = document.createElement('canvas'); cv.width = Math.max(1, Math.round(im.width * k)); cv.height = Math.max(1, Math.round(im.height * k)); cv.getContext('2d').drawImage(im, 0, 0, cv.width, cv.height); ok(cv.toDataURL('image/png')); }; im.src = rd.result; }; rd.readAsDataURL(file); });
       await api('POST', '/studio/logo', { image: data }); toast('Logo kaydedildi.'); await render();
     };
-    const logoBox = box({ title: 'Logo', desc: 'Şablonlardaki logo alanına basılır; arka planı saydam PNG en iyi sonucu verir', body:
-      `<div class="rowact" style="justify-content:flex-start;flex-wrap:wrap">${z.logo ? `<img class="logoprev" alt="Yüklü logo" src="/api/studio/logo.png?v=${encodeURIComponent(z.logoAt)}">` : '<span class="small muted">Logo yüklenmedi; şablonlar logosuz çizilir.</span>'}${owner ? `<label class="btn ghost sm filebtn">${z.logo ? 'Logoyu değiştir' : 'Logo yükle'}<input type="file" accept="image/png,image/jpeg" ${on(logoPick)}></label>${z.logo ? btn('Logoyu kaldır', act(() => api('DELETE', '/studio/logo')), 'ghost sm') : ''}` : ''}</div>` });
+    // Ek görseller: en uzun kenarı 1080'e indirilir; sunucunun 1 MB sınırına sığana kadar küçültülür.
+    const imgPick = async (files) => {
+      const list = [].concat(files).slice(0, Math.max(0, 12 - z.images.length)); let bad = '', done = 0;
+      if (!list.length) return toast('En çok 12 ek görsel yüklenebilir.', true);
+      for (const file of list) {
+        try {
+          if (!/^image\/(png|jpeg)$/.test(file.type)) throw new Error('PNG ya da JPG olmalı.');
+          const data = await new Promise((ok, no) => { const rd = new FileReader(); rd.onerror = () => no(new Error('Dosya okunamadı.')); rd.onload = () => { const im = new Image(); im.onerror = () => no(new Error('Görsel açılamadı.'));
+            im.onload = () => { let k = Math.min(1, 1080 / Math.max(im.width, im.height)), out = ''; for (let i = 0; i < 6; i++) { const cv = document.createElement('canvas'); cv.width = Math.max(1, Math.round(im.width * k)); cv.height = Math.max(1, Math.round(im.height * k)); cv.getContext('2d').drawImage(im, 0, 0, cv.width, cv.height); out = cv.toDataURL('image/png'); if (out.length < 900000) break; k *= 0.75; } out.length < 900000 ? ok(out) : no(new Error('Görsel çok büyük.')); }; im.src = rd.result; }; rd.readAsDataURL(file); });
+          await api('POST', '/studio/images', { image: data, name: file.name }); done++;
+        } catch (e) { bad = file.name + ': ' + e.message; }
+      }
+      await render(); toast(bad || done + ' görsel eklendi.', !!bad);
+    };
+    const imgBox = `<div class="field" style="margin-top:14px"><span class="flabel">Ek görseller (${z.images.length} / 12)</span><span class="small muted">İkinci logo, rozet, çerçeve, kampanya etiketi gibi dosyalar. Şablon editöründe "Ekle" satırında adlarıyla çıkar; istediğin yere koyup boyutlandırırsın.</span>
+      ${z.images.length ? `<div class="imglib">${z.images.map((im) => `<figure><img alt="${esc(im.name)}" loading="lazy" src="/api/studio/image/${im.id}.png?v=${encodeURIComponent(im.at)}"><figcaption>${esc(im.name)}</figcaption>${owner ? `<button type="button" class="icon danger" aria-label="${esc(im.name)} görselini sil" ${on(() => modal('Görsel silinsin mi?', [], 'Sil', () => api('DELETE', '/studio/images/' + im.id), '"' + im.name + '" kitaplıktan silinecek.'))}>🗑</button>` : ''}</figure>`).join('')}</div>` : ''}
+      ${owner && z.images.length < 12 ? `<div><label class="btn ghost sm filebtn">Görsel ekle<input type="file" multiple accept="image/png,image/jpeg" ${on(imgPick)}></label></div>` : ''}</div>`;
+    const logoBox = box({ title: 'Logolar ve görseller', desc: 'Ana logo şablonlardaki logo alanına basılır; ek görselleri kendi şablonlarına yerleştirirsin. Arka planı saydam PNG en iyi sonucu verir', body:
+      `<div class="rowact" style="justify-content:flex-start;flex-wrap:wrap">${z.logo ? `<img class="logoprev" alt="Yüklü logo" src="/api/studio/logo.png?v=${encodeURIComponent(z.logoAt)}">` : '<span class="small muted">Logo yüklenmedi; şablonlar logosuz çizilir.</span>'}${owner ? `<label class="btn ghost sm filebtn">${z.logo ? 'Logoyu değiştir' : 'Logo yükle'}<input type="file" accept="image/png,image/jpeg" ${on(logoPick)}></label>${z.logo ? btn('Logoyu kaldır', act(() => api('DELETE', '/studio/logo')), 'ghost sm') : ''}` : ''}</div>` + imgBox });
     const setOpts = [['', 'Tüm ürünler (' + n(d.products) + ')']].concat(d.sets.filter((x) => x.count).map((x) => [String(x.id), (x.kind === 'best' ? 'Çok satanlar' : x.kind === 'fresh' ? 'Yeni ürünler' : x.name) + ' (' + n(x.count) + ')']));
     const grabSet = () => { const el = app.querySelector('select[name=dzset]'); if (el) Z.set = el.value; };
     const gallery = box({ title: 'Şablonlar', desc: 'Hazır şablonlar ve kendi oluşturdukların. Önizlemeler kendi ürününle çizilir; indirimli üründe eski fiyat ve indirim rozeti kendiliğinden çıkar', body:

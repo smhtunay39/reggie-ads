@@ -234,6 +234,19 @@ try {
   ok('set sonradan kendiliğinden oluşur', !!dLater.ext_set && !dLater.note && (await a('DELETE', '/studio/designs/' + dWait.body.design.id)).status === 200);
   const fitSvg = await (await import('../server/design.js')).default.render({ bg: '#FFFFFF', layers: [{ t: 'text', x: 0, y: 0, w: 260, text: '{{sale_price}}', size: 60, weight: 800, lines: 1 }] }, { name: 'x', price: 849.9, sale_price: 749.9 }, null);
   ok('uzun fiyat kesilmeden çizilir', fitSvg[0] === 0xff && fitSvg.length > 2000);
+  // --- Ek görseller: ikinci logo, rozet gibi dosyalar şablona yerleştirilir ---
+  const sharpT = (await import('sharp')).default, badge = 'data:image/png;base64,' + (await sharpT({ create: { width: 200, height: 200, channels: 4, background: { r: 255, g: 0, b: 0, alpha: 1 } } }).png().toBuffer()).toString('base64');
+  const im1 = await a('POST', '/studio/images', { image: badge, name: 'rozet kırmızı.png' }), imList = (await dz()).images;
+  ok('ek görsel yüklenir', im1.status === 200 && imList.length === 1 && imList[0].name === 'rozet kırmızı' && (await fetch(base + '/api/studio/image/' + im1.body.id + '.png', { headers: { cookie: a.cookie() } })).headers.get('content-type') === 'image/png'
+    && (await fetch(base + '/api/studio/image/' + im1.body.id + '.png', { headers: { cookie: b.cookie() } })).status === 404 && (await a('POST', '/studio/images', { image: 'data:image/gif;base64,AAAA' })).status === 400);
+  const designMod = (await import('../server/design.js')).default, bizA = db.prepare('SELECT business_id FROM design_images WHERE id = ?').get(im1.body.id).business_id, prodX = { name: 'x', price: 10 };
+  const withImg = { bg: '#FFFFFF', layers: [{ t: 'image', img: im1.body.id, x: 0, y: 0, w: 1080, h: 1080 }] };
+  const px = async (buf) => { const { data } = await sharpT(buf).resize(1, 1).raw().toBuffer({ resolveWithObject: true }); return [data[0], data[1], data[2]]; };
+  const pMine = await px(await designMod.render(withImg, prodX, null, 1080, bizA)), pOther = await px(await designMod.render(withImg, prodX, null, 1080, bizA + 999));
+  ok('ek görsel şablona basılır, başka işletmeye sızmaz', pMine[0] > 200 && pMine[1] < 60 && pOther[0] > 240 && pOther[1] > 240);
+  const tImg = await a('POST', '/studio/templates', { name: 'Rozetli', spec: withImg });
+  ok('kullanılan görsel silinemez', tImg.status === 200 && (await a('DELETE', '/studio/images/' + im1.body.id)).status === 409 && (await a('DELETE', '/studio/templates/' + tImg.body.id)).status === 200 && (await b('DELETE', '/studio/images/' + im1.body.id)).status !== 200
+    && (await a('DELETE', '/studio/images/' + im1.body.id)).status === 200 && (await dz()).images.length === 0);
   ok('tasarım doğrulaması', (await a('POST', '/studio/designs', { template: 'yok' })).status === 400 && (await a('POST', '/studio/designs', { template: 'b1', set_id: 999999 })).status === 400 && (await b('POST', '/studio/designs', { template: 'b1' })).status === 409);
   const upBefore = mock.state.uploads.length;
   ok('besleme yeniden okutulur', (await a('POST', '/studio/designs/' + dNew.body.design.id + '/refresh')).status === 200 && mock.state.uploads.length === upBefore + 1 && (await b('POST', '/studio/designs/' + dNew.body.design.id + '/refresh')).status === 404);

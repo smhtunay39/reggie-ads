@@ -19,6 +19,7 @@ Kendi test ortamında doğrulanmış ama gerçek Meta hesabında henüz denenmem
 - [ ] **İlişkilendirme ayarı.** Yeni açılan bir Satış kampanyasının reklam setinde "7 gün tıklama, 1 gün görüntüleme" yazıyor mu (eskiden 1 gün tıklama çıkıyordu). Strateji kampanyaları için: mevcut stratejiyi silip yeniden kur.
 - [ ] **Reklam setini panelden düzenleme.** Reklam yöneticisi > Reklam setleri > Düzenle. Kapalı bir test reklam setinde yaş, cinsiyet, kitle, ilgi alanı ve bitiş tarihini değiştir; Meta Reklam Yöneticisi'nde aynı değerler görünüyor mu, konum ve yerleşim bozulmadan kalmış mı.
 - [ ] **Reklamı panelden düzenleme.** Reklamlar > Düzenle. Kapalı bir test reklamında metni, başlığı, adresi ve düğmeyi değiştir; Meta'da önizleme yeni haliyle mi. Tek görsel, video, çoklu görsel ve katalog reklamında ayrı ayrı dene.
+- [ ] **Ek görseller.** Katalog > Ürün tasarımı > "Logolar ve görseller": ikinci bir logo ya da rozet yükle, şablon editöründe "Ekle" satırından şablona koy, gerçek önizlemede ve tasarımlı katalogda çıkıyor mu.
 
 ## Tamamlananlar
 

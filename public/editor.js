@@ -4,7 +4,7 @@ const esc = (t) => String(t == null ? '' : t).replace(/[&<>"']/g, (c) => ({ '&':
 const SIZE = 1080;
 const FIELDS = [['{{name}}', 'Ürün adı'], ['{{sale_price}}', 'Satış fiyatı'], ['{{old_price}}', 'Eski fiyat'], ['{{discount}}', 'İndirim %'], ['{{price}}', 'Liste fiyatı'], ['{{brand}}', 'Marka']];
 const WHEN = [['', 'Her üründe'], ['sale', 'Yalnızca indirimli üründe'], ['nosale', 'Yalnızca indirimsiz üründe']];
-const TYPE = { product: 'Ürün görseli', text: 'Metin', rect: 'Şekil', logo: 'Logo' };
+const TYPE = { product: 'Ürün görseli', text: 'Metin', rect: 'Şekil', logo: 'Logo', image: 'Görsel' };
 const NEW = {
   product: () => ({ t: 'product', x: 90, y: 90, w: 900, h: 700, fit: 'cover', r: 40 }),
   text: () => ({ t: 'text', x: 90, y: 840, w: 600, text: '{{name}}', size: 48, weight: 700, font: 'Outfit', color: '#1B1340', align: 'left', lines: 2, strike: false }),
@@ -27,7 +27,7 @@ export function mountEditor(root, o) {
       <label class="ed-check"><input type="checkbox" data-a="sale" checked> İndirimli ürün gibi göster</label>
       <button type="button" class="btn ghost sm" data-a="preview">Gerçek önizleme</button><button type="button" class="btn primary" data-a="save">Şablonu kaydet</button></div>
     <div class="ed-main">
-      <div class="ed-tools"><b>Ekle</b>${Object.keys(NEW).map((k) => `<button type="button" class="btn ghost sm" data-add="${k}">+ ${TYPE[k]}</button>`).join('')}
+      <div class="ed-tools"><b>Ekle</b>${Object.keys(NEW).map((k) => `<button type="button" class="btn ghost sm" data-add="${k}">+ ${TYPE[k]}</button>`).join('')}${(o.images || []).map((im) => `<button type="button" class="btn ghost sm" data-addimg="${im.id}">+ ${esc(im.name)}</button>`).join('')}
         <b>Arka plan</b><input type="color" data-a="bg" aria-label="Arka plan rengi" value="${esc(E.spec.bg)}"><b>Katmanlar</b><div class="ed-layers"></div><span class="small muted">Üstteki katman önde durur.</span></div>
       <div class="ed-stagewrap"><div class="ed-stage" tabindex="0" aria-label="Şablon tuvali"></div><span class="small muted">Öğeyi sürükleyerek taşı, sağ alt köşesinden boyutlandır. Ok tuşları 1, Shift ile 10 piksel kaydırır.</span></div>
       <div class="ed-props"></div>
@@ -47,13 +47,14 @@ export function mountEditor(root, o) {
       let inner = '', style = '';
       if (l.t === 'rect') style = `background:${l.fill};border-radius:${l.r * s}px;opacity:${l.o};`;
       else if (l.t === 'product') { style = `border-radius:${l.r * s}px;overflow:hidden;background:#ECE8FB;`; inner = p.image ? `<img alt="" draggable="false" referrerpolicy="no-referrer" src="${esc(p.image)}" style="width:100%;height:100%;object-fit:${l.fit}">` : '<span class="ed-ph">Ürün görseli</span>'; }
+      else if (l.t === 'image') { const im = (o.images || []).find((x) => x.id === l.img); style = `opacity:${l.o};`; inner = im ? `<img alt="" draggable="false" src="${esc(im.url)}" style="width:100%;height:100%;object-fit:contain">` : '<span class="ed-ph">Silinmiş görsel</span>'; }
       else if (l.t === 'logo') inner = o.logoUrl ? `<img alt="" draggable="false" src="${esc(o.logoUrl)}" style="width:100%;height:100%;object-fit:contain">` : '<span class="ed-ph">Logo</span>';
       else { style = `font-family:'${l.font}',sans-serif;font-weight:${l.weight};font-size:${l.size * s}px;line-height:1.18;color:${l.color};text-align:${l.align};${l.strike ? 'text-decoration:line-through;' : ''}display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:${l.lines};overflow:hidden;word-break:break-word;`; inner = esc(fill(l.text) || '(boş metin)'); }
       return `<div class="ed-lay${i === E.sel ? ' sel' : ''}${hidden ? ' off' : ''}" data-i="${i}" style="${box}${style}">${inner}${i === E.sel ? '<i class="ed-h" data-h="1"></i>' : ''}</div>`;
     }).join('');
   }
   function drawLayers() {
-    layersEl.innerHTML = E.spec.layers.map((l, i) => ({ l, i })).reverse().map(({ l, i }) => `<div class="ed-row${i === E.sel ? ' sel' : ''}"><button type="button" class="ed-pick" data-pick="${i}">${esc(TYPE[l.t])}${l.t === 'text' ? ': ' + esc(String(l.text).slice(0, 18)) : ''}</button>
+    layersEl.innerHTML = E.spec.layers.map((l, i) => ({ l, i })).reverse().map(({ l, i }) => `<div class="ed-row${i === E.sel ? ' sel' : ''}"><button type="button" class="ed-pick" data-pick="${i}">${esc(TYPE[l.t])}${l.t === 'text' ? ': ' + esc(String(l.text).slice(0, 18)) : l.t === 'image' ? ': ' + esc(((o.images || []).find((x) => x.id === l.img) || { name: 'silinmiş' }).name) : ''}</button>
       <button type="button" class="icon" data-up="${i}" aria-label="Öne al" ${i === E.spec.layers.length - 1 ? 'disabled' : ''}>↑</button><button type="button" class="icon" data-down="${i}" aria-label="Arkaya al" ${i === 0 ? 'disabled' : ''}>↓</button><button type="button" class="icon danger" data-del="${i}" aria-label="Katmanı sil">✕</button></div>`).join('') || '<span class="small muted">Katman yok.</span>';
   }
   const numIn = (key, label, v, min, max, step) => `<label>${label}<input type="number" data-k="${key}" value="${Math.round(v * 100) / 100}" min="${min}" max="${max}" step="${step || 1}"></label>`;
@@ -67,6 +68,7 @@ export function mountEditor(root, o) {
       ${sel('align', 'Hizalama', l.align, [['left', 'Sola'], ['center', 'Ortaya'], ['right', 'Sağa']])}<label>Renk<input type="color" data-k="color" value="${esc(l.color)}"></label></div><label class="ed-check"><input type="checkbox" data-k="strike" ${l.strike ? 'checked' : ''}> Üstü çizili (eski fiyat için)</label>`;
     if (l.t === 'rect') h += `<div class="ed-grid"><label>Renk<input type="color" data-k="fill" value="${esc(l.fill)}"></label>${numIn('r', 'Köşe yuvarlaklığı', l.r, 0, 540)}${numIn('o', 'Opaklık (0–1)', l.o, 0, 1, 0.05)}</div><span class="small muted">Köşe yuvarlaklığını yükseltip genişlikle yüksekliği eşitlersen daire olur.</span>`;
     if (l.t === 'product') h += `<div class="ed-grid">${sel('fit', 'Yerleşim', l.fit, [['cover', 'Alanı doldur (kırpar)'], ['contain', 'Tamamını göster']])}${numIn('r', 'Köşe yuvarlaklığı', l.r, 0, 540)}</div>`;
+    if (l.t === 'image') h += `<div class="ed-grid">${numIn('o', 'Opaklık (0–1)', l.o, 0, 1, 0.05)}</div><span class="small muted">Görsel bu alana oranı bozulmadan sığdırılır. Yenilerini Ürün tasarımı sekmesindeki "Logolar ve görseller" bölümünden yüklersin.</span>`;
     if (l.t === 'logo') h += '<span class="small muted">Logo, Ürün tasarımı sekmesinde yüklediğin dosyadan gelir ve bu alana sığdırılır.</span>';
     if (l.t !== 'product') h += sel('when', 'Ne zaman görünsün?', l.when || '', WHEN);
     props.innerHTML = h;
@@ -121,6 +123,7 @@ export function mountEditor(root, o) {
     const t = e.target.closest('button'); if (!t) return;
     const d = t.dataset;
     if (d.add) { if (E.spec.layers.length >= 40) return o.toast('Bir şablonda en çok 40 öğe olabilir.', true); E.spec.layers.push(NEW[d.add]()); E.sel = E.spec.layers.length - 1; touch(); drawAll(); }
+    else if (d.addimg) { if (E.spec.layers.length >= 40) return o.toast('Bir şablonda en çok 40 öğe olabilir.', true); E.spec.layers.push({ t: 'image', img: Number(d.addimg), x: 760, y: 60, w: 260, h: 260, o: 1 }); E.sel = E.spec.layers.length - 1; touch(); drawAll(); }
     else if (d.pick !== undefined) { E.sel = Number(d.pick); drawAll(); }
     else if (d.del !== undefined) { E.spec.layers.splice(Number(d.del), 1); E.sel = Math.min(E.sel, E.spec.layers.length - 1); touch(); drawAll(); }
     else if (d.up !== undefined || d.down !== undefined) { const i = Number(d.up ?? d.down), j = d.up !== undefined ? i + 1 : i - 1; if (j < 0 || j >= E.spec.layers.length) return; [E.spec.layers[i], E.spec.layers[j]] = [E.spec.layers[j], E.spec.layers[i]]; E.sel = j; touch(); drawAll(); }

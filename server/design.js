@@ -25,6 +25,7 @@ const M = meta.internals;
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS design_logos (business_id INTEGER PRIMARY KEY REFERENCES businesses(id) ON DELETE CASCADE, data BLOB NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS design_images (id INTEGER PRIMARY KEY, business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE, name TEXT NOT NULL, data BLOB NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS design_templates (
   id INTEGER PRIMARY KEY, business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE, name TEXT NOT NULL, spec TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS designs (
@@ -109,6 +110,7 @@ function clean(spec) {
     if (l.t === 'product') return { ...b, fit: l.fit === 'contain' ? 'contain' : 'cover', r: num(l.r, 0, 540, 0) };
     if (l.t === 'rect') return { ...b, fill: color(l.fill, '#FFFFFF'), r: num(l.r, 0, 540, 0), o: num(l.o, 0, 1, 1) };
     if (l.t === 'logo') return b;
+    if (l.t === 'image') return Number.isInteger(Number(l.img)) && Number(l.img) > 0 ? { ...b, img: Number(l.img), o: num(l.o, 0, 1, 1) } : null;
     if (l.t === 'text') return { ...b, h: undefined, text: String(l.text || '').slice(0, 200), size: num(l.size, 10, 300, 40), weight: [400, 500, 600, 700, 800].includes(Number(l.weight)) ? Number(l.weight) : 600,
       font: l.font === 'DM Sans' ? 'DM Sans' : 'Outfit', color: color(l.color, INK), align: ['center', 'right'].includes(l.align) ? l.align : 'left', lines: num(l.lines, 1, 8, 1), strike: !!l.strike };
     return null;
@@ -124,7 +126,8 @@ async function fetchImage(url) {
   if (buf.length > 12 * 1024 * 1024) throw new Error('Ürün görseli çok büyük.');
   return buf;
 }
-async function render(specIn, product, logo, size = 1080) {
+// bid verilirse şablondaki ek görseller (ikinci logo, rozet, çerçeve) o işletmenin kitaplığından okunur.
+async function render(specIn, product, logo, size = 1080, bid = 0) {
   const spec = clean(specIn), f = fields(product), parts = [], defs = [];
   let src = null;
   if (product.image && spec.layers.some((l) => l.t === 'product')) { try { src = await fetchImage(product.image); } catch { src = null; } }
@@ -139,10 +142,11 @@ async function render(specIn, product, logo, size = 1080) {
         const img = await sharp(src).rotate().resize(Math.round(l.w), Math.round(l.h), { fit: l.fit, background: '#FFFFFF' }).flatten({ background: '#FFFFFF' }).jpeg({ quality: 90 }).toBuffer();
         parts.push(`<image x="${l.x}" y="${l.y}" width="${l.w}" height="${l.h}" clip-path="url(#${id})" href="data:image/jpeg;base64,${img.toString('base64')}"/>`);
       } else parts.push(`<rect x="${l.x}" y="${l.y}" width="${l.w}" height="${l.h}" rx="${l.r}" fill="#ECE8FB"/>`);
-    } else if (l.t === 'logo') {
-      if (!logo) continue;
-      const img = await sharp(logo).resize(Math.round(l.w), Math.round(l.h), { fit: 'inside' }).png().toBuffer({ resolveWithObject: true });
-      parts.push(`<image x="${l.x + (l.w - img.info.width) / 2}" y="${l.y + (l.h - img.info.height) / 2}" width="${img.info.width}" height="${img.info.height}" href="data:image/png;base64,${img.data.toString('base64')}"/>`);
+    } else if (l.t === 'logo' || l.t === 'image') {
+      const raw = l.t === 'logo' ? logo : (bid && imageOf(bid, l.img) || {}).data;
+      if (!raw) continue;
+      const img = await sharp(raw).resize(Math.round(l.w), Math.round(l.h), { fit: 'inside' }).png().toBuffer({ resolveWithObject: true });
+      parts.push(`<image x="${l.x + (l.w - img.info.width) / 2}" y="${l.y + (l.h - img.info.height) / 2}" width="${img.info.width}" height="${img.info.height}"${l.t === 'image' && l.o < 1 ? ` opacity="${l.o}"` : ''} href="data:image/png;base64,${img.data.toString('base64')}"/>`);
     } else {
       const text = l.text.replace(/\{\{(\w+)\}\}/g, (m, k) => (typeof f[k] === 'string' ? f[k] : '')).trim();
       if (!text) continue;
@@ -158,6 +162,9 @@ async function render(specIn, product, logo, size = 1080) {
 }
 
 // ---- Veri yardımcıları ----
+const imageOf = (bid, id) => { const r = db.prepare('SELECT data, updated_at FROM design_images WHERE id = ? AND business_id = ?').get(Number(id), bid); return r ? { data: Buffer.from(r.data), at: r.updated_at } : null; };
+// Şablonun kullandığı ek görsellerin sürüm damgası; ek görsel yoksa boştur (eski adresler değişmesin diye).
+const stampOf = (bid, spec) => ((spec && spec.layers) || []).filter((l) => l.t === 'image').map((l) => l.img + ':' + ((db.prepare('SELECT updated_at FROM design_images WHERE id = ? AND business_id = ?').get(Number(l.img), bid) || {}).updated_at || '')).join(',');
 const logoOf = (bid) => { const r = db.prepare('SELECT data, updated_at FROM design_logos WHERE business_id = ?').get(bid); return r ? { data: Buffer.from(r.data), at: r.updated_at } : null; };
 function templateOf(bid, id) {
   const b = BUILTIN.find((t) => t.id === String(id));
@@ -173,13 +180,13 @@ function productsOf(d) {
   return db.prepare(`SELECT ${PCOLS} FROM cat_products WHERE business_id = ? AND catalog_id = ? AND retailer_id IN (${ids.map(() => '?').join(',')}) ORDER BY id`).all(d.business_id, d.catalog_id, ...ids);
 }
 // Görselin sürümü: şablon, logo ya da ürünün görünen bilgisi değişince adres değişir, Meta görseli yeniden indirir.
-const version = (tpl, logo, p) => crypto.createHash('sha1').update([tpl.id, tpl.at, JSON.stringify(tpl.spec), logo ? logo.at : '', p.name, p.price, p.sale_price, p.image, p.brand].join('|')).digest('hex').slice(0, 12);
+const version = (tpl, logo, p, stamp) => crypto.createHash('sha1').update([tpl.id, tpl.at, JSON.stringify(tpl.spec), logo ? logo.at : '', p.name, p.price, p.sale_price, p.image, p.brand].concat(stamp ? [stamp] : []).join('|')).digest('hex').slice(0, 12);
 const base = () => (process.env.APP_URL || '').replace(/\/$/, '');
 async function imageFor(d, p) {
-  const tpl = templateOf(d.business_id, d.template) || templateOf(d.business_id, 'b1'), logo = logoOf(d.business_id), v = version(tpl, logo, p);
+  const tpl = templateOf(d.business_id, d.template) || templateOf(d.business_id, 'b1'), logo = logoOf(d.business_id), v = version(tpl, logo, p, stampOf(d.business_id, tpl.spec));
   const dir = path.join(CACHE_DIR, String(d.id)), file = path.join(dir, p.id + '-' + v + '.jpg');
   if (fs.existsSync(file)) return fs.promises.readFile(file);
-  const buf = await render(tpl.spec, p, logo && logo.data);
+  const buf = await render(tpl.spec, p, logo && logo.data, 1080, d.business_id);
   await fs.promises.mkdir(dir, { recursive: true });
   for (const old of (await fs.promises.readdir(dir)).filter((x) => x.startsWith(p.id + '-'))) await fs.promises.unlink(path.join(dir, old)).catch(() => {});
   await fs.promises.writeFile(file, buf);
@@ -193,13 +200,13 @@ const csv = (v) => '"' + String(v == null ? '' : v).replace(/"/g, '""').replace(
 pub.get('/:token/feed.csv', (req, res) => {
   const d = db.prepare('SELECT * FROM designs WHERE token = ?').get(String(req.params.token));
   if (!d) return res.status(404).type('text/plain').send('Bulunamadı');
-  const tpl = templateOf(d.business_id, d.template) || templateOf(d.business_id, 'b1'), logo = logoOf(d.business_id);
+  const tpl = templateOf(d.business_id, d.template) || templateOf(d.business_id, 'b1'), logo = logoOf(d.business_id), stamp = stampOf(d.business_id, tpl.spec);
   const rows = [['id', 'title', 'description', 'availability', 'condition', 'price', 'sale_price', 'link', 'image_link', 'brand'].join(',')];
   for (const p of productsOf(d)) {
     if (!p.url) continue;                                     // Meta bağlantısız ürünü kabul etmez
     const cur = p.currency || 'TRY', sale = p.sale_price && p.sale_price < p.price;
     rows.push([p.retailer_id, p.name, p.name, /in stock|available/i.test(p.availability || 'in stock') ? 'in stock' : 'out of stock', 'new', p.price.toFixed(2) + ' ' + cur, sale ? p.sale_price.toFixed(2) + ' ' + cur : '',
-      p.url, `${base()}/d/${d.token}/${p.id}.jpg?v=${version(tpl, logo, p)}`, p.brand || d.name].map(csv).join(','));
+      p.url, `${base()}/d/${d.token}/${p.id}.jpg?v=${version(tpl, logo, p, stamp)}`, p.brand || d.name].map(csv).join(','));
   }
   res.setHeader('Cache-Control', 'no-store');
   res.type('text/csv; charset=utf-8').send(rows.join('\n') + '\n');
@@ -250,7 +257,7 @@ r.get('/', wrap2(async (req, res) => {
   const bid = req.business.id, c = M.conn(bid);
   if (c && c.catalog_id) await retrySets(bid, c.catalog_id).catch(() => {});
   res.json({ templates: BUILTIN.map((t) => ({ id: t.id, name: t.name, builtin: true })).concat(db.prepare('SELECT id, name FROM design_templates WHERE business_id = ? ORDER BY id DESC').all(bid).map((t) => ({ id: 'u' + t.id, name: t.name, builtin: false }))),
-    logo: !!logoOf(bid), logoAt: (logoOf(bid) || {}).at || '', publicUrl: /^https:\/\//.test(base()),
+    logo: !!logoOf(bid), logoAt: (logoOf(bid) || {}).at || '', images: db.prepare('SELECT id, name, updated_at AS at FROM design_images WHERE business_id = ? ORDER BY id').all(bid), publicUrl: /^https:\/\//.test(base()),
     designs: db.prepare('SELECT * FROM designs WHERE business_id = ? AND catalog_id = ? ORDER BY id DESC').all(bid, (c && c.catalog_id) || '').map(designRow) });
 }));
 
@@ -259,7 +266,7 @@ r.get('/preview.jpg', wrap2(async (req, res) => {
   const bid = req.business.id, c = active(bid), tpl = templateOf(bid, req.query.template) || fail(404, 'Şablon bulunamadı.');
   const p = (req.query.product && db.prepare(`SELECT ${PCOLS} FROM cat_products WHERE id = ? AND business_id = ? AND catalog_id = ?`).get(Number(req.query.product), bid, c.catalog_id))
     || db.prepare(`SELECT ${PCOLS} FROM cat_products WHERE business_id = ? AND catalog_id = ? ORDER BY (sale_price IS NOT NULL) DESC, sold7 DESC, id LIMIT 1`).get(bid, c.catalog_id) || fail(409, 'Katalogda ürün yok.');
-  const logo = logoOf(bid), buf = await render(tpl.spec, p, logo && logo.data, 540);
+  const logo = logoOf(bid), buf = await render(tpl.spec, p, logo && logo.data, 540, bid);
   res.setHeader('Cache-Control', 'private, max-age=300');
   res.type('image/jpeg').send(buf);
 }));
@@ -267,7 +274,7 @@ r.get('/preview.jpg', wrap2(async (req, res) => {
 r.post('/preview', wrap2(async (req, res) => {
   const bid = req.business.id, c = active(bid);
   const p = db.prepare(`SELECT ${PCOLS} FROM cat_products WHERE business_id = ? AND catalog_id = ? ORDER BY (sale_price IS NOT NULL) DESC, sold7 DESC, id LIMIT 1`).get(bid, c.catalog_id) || fail(409, 'Katalogda ürün yok.');
-  const logo = logoOf(bid), buf = await render(req.body && req.body.spec, p, logo && logo.data, 720);
+  const logo = logoOf(bid), buf = await render(req.body && req.body.spec, p, logo && logo.data, 720, bid);
   res.type('image/jpeg').send(buf);
 }));
 // Şablonun içeriği: düzenlemek ya da hazır şablonu kopyalayıp başlamak için.
@@ -307,6 +314,24 @@ r.post('/logo', requireOwner, requireWritable, wrap2(async (req, res) => {
   db.prepare('INSERT INTO design_logos (business_id, data, updated_at) VALUES (?,?,?) ON CONFLICT(business_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at').run(req.business.id, png, now());
   res.json({ ok: true });
 }));
+// Ek görseller: ikinci logo, rozet, çerçeve gibi şablona yerleştirilebilen dosyalar.
+const IMAGE_MAX = 12;
+r.get('/image/:id.png', (req, res) => { const l = imageOf(req.business.id, req.params.id); if (!l) return res.status(404).end(); res.setHeader('Cache-Control', 'private, max-age=60'); res.type('image/png').send(l.data); });
+r.post('/images', requireOwner, requireWritable, wrap2(async (req, res) => {
+  const bid = req.business.id, m = /^data:image\/(png|jpeg);base64,([A-Za-z0-9+/=]+)$/.exec(String(req.body.image || '')) || fail(400, 'PNG ya da JPG bir görsel seç.');
+  if (m[2].length > 1300000) fail(400, 'Görsel dosyası çok büyük.');
+  if (db.prepare('SELECT COUNT(*) AS n FROM design_images WHERE business_id = ?').get(bid).n >= IMAGE_MAX) fail(409, 'En çok ' + IMAGE_MAX + ' ek görsel yüklenebilir. Önce kullanmadığını sil.');
+  let png; try { png = await sharp(Buffer.from(m[2], 'base64')).resize(1080, 1080, { fit: 'inside', withoutEnlargement: true }).png().toBuffer(); } catch { fail(400, 'Görsel dosyası okunamadı.'); }
+  const name = String(req.body.name || '').replace(/\.[a-z0-9]{2,5}$/i, '').trim().slice(0, 40) || 'Görsel';
+  res.json({ id: Number(db.prepare('INSERT INTO design_images (business_id, name, data, updated_at) VALUES (?,?,?,?)').run(bid, name, png, now()).lastInsertRowid) });
+}));
+r.delete('/images/:id', requireOwner, requireWritable, (req, res) => {
+  const bid = req.business.id, id = Number(req.params.id);
+  const used = db.prepare('SELECT name, spec FROM design_templates WHERE business_id = ?').all(bid).find((t) => { try { return (JSON.parse(t.spec).layers || []).some((l) => l.t === 'image' && Number(l.img) === id); } catch { return false; } });
+  if (used) fail(409, '"' + used.name + '" şablonu bu görseli kullanıyor. Önce şablondan çıkar.');
+  if (!db.prepare('DELETE FROM design_images WHERE id = ? AND business_id = ?').run(id, bid).changes) fail(404, 'Görsel bulunamadı.');
+  res.json({ ok: true });
+});
 r.delete('/logo', requireOwner, requireWritable, (req, res) => { db.prepare('DELETE FROM design_logos WHERE business_id = ?').run(req.business.id); res.json({ ok: true }); });
 
 // Tasarımlı katalog: Meta'da yeni bir katalog açar, pikseli bağlar ve panelin besleme adresini günlük okunacak şekilde tanımlar.
